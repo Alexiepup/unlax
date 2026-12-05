@@ -142,6 +142,8 @@ struct laxfs_log_hdr {
 #define LAXFS_ENOSPC     (-3)
 #define LAXFS_ENOMEM     (-4)
 #define LAXFS_EINCOMPAT  (-5)
+#define LAXFS_ENOENT     (-6)
+#define LAXFS_EIO        (-7)
 
 /* ---- superblock ---- */
 

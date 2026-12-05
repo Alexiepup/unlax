@@ -59,6 +59,7 @@ Everything else is either a bolt or a userspace program.
       lib/                      userspace runtime: syscall wrappers, _start, linker script
     bolts/
       linux/                    the Linux compatibility bolt (see its README)
+      threads/                  threads for the Linux mode: clone, futex (see its README)
     examples/                   example and test code, one directory per kind
       kernel/hello/             example bolt: adds syscall 64
       kernel/compat-demo/       example bolt: declares the "demo" compatibility mode
@@ -178,6 +179,12 @@ A process joins a mode only in its boot manifest: `name@compat=MODE`. A
 process cannot opt itself in, and drivers cannot use a mode. An unknown mode
 name fails the process at start-up. A bolt cannot be unloaded while a process
 is running in one of its modes (`ULX_EBUSY`).
+
+A bolt can also add calls to a mode another bolt declared, with
+`ulx_compat_extend(mode, nr, fn)`. The kernel calls the extension for that
+number instead of the mode's handler, for every process in the mode. The mode
+must already be registered, so the extending bolt loads after the bolt that
+declares it. `bolts/threads` does this for the `linux` mode.
 
 `examples/kernel/compat-demo` declares the `demo` mode, and `examples/user/compat`
 runs under it.

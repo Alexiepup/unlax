@@ -128,6 +128,17 @@ laxfs-tools:
 $(LAXFS_MKFS): laxfs-tools
 
 MUSL_CC ?= musl-gcc
+
+# Mesa (optional).  `make mesa` builds the software renderer from the clone
+# in mesa/ and the triangle test that uses it, in podman, so it runs on the
+# host.  Its output lives in build/mesa, which make clean keeps: the build
+# takes a long time.  Without it, the mesa rule is skipped and the mesa check
+# lines are not expected.
+MESA_SRC   := mesa
+MESA_IMAGE ?= localhost/unlax-mesa-build:1
+MESA_DIR   := $(BUILD)/mesa
+MESA_ELF   := $(MESA_DIR)/linux-mesa.elf
+MESA_ROOT  := $(MESA_DIR)/root
 # The volume's root: the example files, plus the dynamic linker that the
 # dynamically linked test programs use.  musl's shared libc.so is its own
 # dynamic linker, so one file is enough.
@@ -135,11 +146,12 @@ MUSL_CC ?= musl-gcc
 # linker script first, so the musl sysroot's file is named here.
 MUSL_LIBC_SO ?= /usr/x86_64-linux-musl/lib64/libc.so
 LAX_ROOT := $(BUILD)/laxfs-root
-$(LAX_IMG): $(LAXFS_MKFS) $(LAXFS_ROOT_FILES) $(MUSL_LIBC_SO)
+$(LAX_IMG): $(LAXFS_MKFS) $(LAXFS_ROOT_FILES) $(MUSL_LIBC_SO) $(wildcard $(MESA_ROOT)/lib64/*)
 	@mkdir -p $(dir $@)
 	@rm -rf $(LAX_ROOT) && mkdir -p $(LAX_ROOT)
 	cp -r examples/laxfs/root/. $(LAX_ROOT)/
 	cp $(MUSL_LIBC_SO) $(LAX_ROOT)/lib/ld-musl-x86_64.so.1
+	$(if $(wildcard $(MESA_ROOT)/lib64),cp -r $(MESA_ROOT)/. $(LAX_ROOT)/)
 	$(LAXFS_MKFS) $(LAX_ROOT) $@ unlax-test
 
 # ---- bolts outside the kernel tree: compiled like kernel code, then linked ----
@@ -236,7 +248,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(LINUX_DYNAMIC_BIN) $(LINUX_RANDOM_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
                      $(LINUX_BOLT_OBJ) $(THREADS_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
                      $(LAXCHECK_OBJ) \
-                     $(if $(LUA_SRC),$(LUA_BIN))
+                     $(if $(LUA_SRC),$(LUA_BIN)) $(wildcard $(MESA_ELF))
 	$(PY) sys/tools/mkinitrd.py $@ \
 	    userdrv:uart@io=3f8-3ff=$(BIN)/uart.elf \
 	    userdrv:ticker@irq=0=$(BIN)/ticker.elf \
@@ -258,6 +270,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    init:linux-threads@compat=linux=$(LINUX_THREADS_BIN) \
 	    init:linux-dynamic@compat=linux=$(LINUX_DYNAMIC_BIN) \
 	    init:linux-random@compat=linux=$(LINUX_RANDOM_BIN) \
+	    $(if $(wildcard $(MESA_ELF)),init:linux-mesa@compat=linux=$(MESA_ELF)) \
 	    $(if $(LUA_SRC),init:linux-lua@compat=linux=$(LUA_BIN)) \
 	    init:init=$(BIN)/init.elf
 
@@ -275,7 +288,7 @@ $(BUILD)/unlax.iso: $(BUILD)/kernel.elf $(BUILD)/initrd.img sys/grub/grub.cfg
 
 # ---- running ----
 
-QEMU_ARGS := -cpu max -m 128M -no-reboot -display none \
+QEMU_ARGS := -cpu max -m 512M -no-reboot -display none \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
              -drive file=$(DISK),format=raw,if=none,id=disk0 \
              -device nvme,serial=unlax0,drive=disk0 \
@@ -289,6 +302,12 @@ run: all
 	$(QEMU) $(QEMU_ARGS) -serial stdio
 
 # Lua output, checked only when LUA_SRC is given.
+# The Mesa test, when build/mesa has been built by `make mesa`.
+MESA_CHECK = $(if $(wildcard $(MESA_ELF)),"started linux-mesa (pid [0-9]*, compat linux)" \
+	  "mesa: EGL 1\." \
+	  "mesa: green pixels" \
+	  "linux-mesa (pid [0-9]*) exited with status 0" \
+	)
 LUA_CHECK = $(if $(LUA_SRC),"started linux-lua (pid [0-9]*, compat linux)" \
 	  "Lua 5.5: fib(20) = 6765" "primes below 10000: 1229" \
 	  "sorted: 2000 values" "pi to 2 places:" "ABABAB" \
@@ -362,7 +381,7 @@ check: all
 	  "volume: /hello.txt: hello from a LaxFS volume" \
 	  "volume: /lib/numbers.txt verified (10000 bytes)" \
 	  "volume: pread and mmap of /lib/numbers.txt verified" \
-	  "volume: root has 3 entries, all expected" \
+	  "volume: root lists the expected entries" \
 	  "volume: /nope: missing file refused" \
 	  "volume: write refused, read-only" \
 	  "volume: all checks passed" \
@@ -389,6 +408,7 @@ check: all
 	  "linux-random (pid [0-9]*) exited with status 0" \
 	  "random: seeded from RDSEED" \
 	  $(LUA_CHECK) \
+	  $(MESA_CHECK) \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \
 	  "reaped probe" \
@@ -404,8 +424,17 @@ check: all
 	  echo "check: the partition marker is not at sector 14336 of $(DISK1)"; exit 1; fi; \
 	echo "check: boot log OK"
 
+# Build Mesa's software renderer and the triangle test (host only: uses podman).
+.PHONY: mesa
+mesa:
+	mkdir -p $(MESA_DIR)
+	podman run --rm -v $(CURDIR):/work:Z -v $(CURDIR)/$(MESA_SRC):/src:ro,Z \
+	    -v $(CURDIR)/$(MESA_DIR):/out:Z -w /work $(MESA_IMAGE) sh /work/tools/mesa/build.sh
+	podman run --rm -v $(CURDIR):/work:Z -v $(CURDIR)/$(MESA_DIR):/out:Z \
+	    -w /work $(MESA_IMAGE) sh /work/tools/mesa/stage.sh
+
 clean:
-	rm -rf $(BUILD)
+	@if [ -d $(BUILD) ]; then find $(BUILD) -mindepth 1 -maxdepth 1 ! -name mesa -exec rm -rf {} +; fi
 	$(MAKE) --no-print-directory -C laxfs clean
 
 -include $(shell find $(BUILD) -name '*.d' -type f 2>/dev/null)

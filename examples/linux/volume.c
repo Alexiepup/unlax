@@ -148,9 +148,11 @@ static void check_directory(void)
 		}
 	}
 	closedir(d);
-	CHECK(count == 3 && seen[0] && seen[1] && seen[2], "listing of /");
-	if (count == 3 && seen[0] && seen[1] && seen[2])
-		printf("volume: root has %d entries, all expected\n", count);
+	/* The root may hold more than the example files (the Mesa staging adds
+	 * usr/), so the check is that the expected names are there. */
+	CHECK(seen[0] && seen[1] && seen[2], "listing of /");
+	if (seen[0] && seen[1] && seen[2])
+		printf("volume: root lists the expected entries\n");
 }
 
 static void check_refusals(void)

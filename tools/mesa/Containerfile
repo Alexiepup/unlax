@@ -1,0 +1,8 @@
+# Build image for Mesa's software renderer (softpipe, EGL, no LLVM).  Mesa's C++
+# front end needs a C++ compiler and the static C++ runtime, so the build
+# links against glibc, which has those libraries as static archives.
+FROM localhost/unlax-qemu:3
+RUN dnf install -y --setopt=install_weak_deps=False \
+        gcc-c++ meson ninja-build python3-mako python3-pyyaml python3-packaging \
+        flex bison glibc-static libstdc++-static zlib-devel \
+        libzstd-devel expat-devel libdrm-devel libglvnd-devel && dnf clean all

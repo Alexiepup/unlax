@@ -22,12 +22,16 @@ COMMON := -std=gnu11 -O2 -g -ffreestanding -fno-stack-protector \
           -fno-tree-loop-distribute-patterns -mgeneral-regs-only \
           -MMD -MP $(CWARN)
 
-KFLAGS := $(COMMON) -mcmodel=kernel -mno-red-zone -I sys/include
+KFLAGS := $(COMMON) -mcmodel=kernel -mno-red-zone -I sys/include -I laxfs/include
 UFLAGS := $(COMMON) -mcmodel=small -I sys/include -I usr/lib
 
 KERNEL_C  := $(shell find sys/kern sys/arch sys/lib -name '*.c')
 KERNEL_S  := sys/arch/x86_64/boot.S sys/arch/x86_64/isr.S
-KERNEL_OBJ := $(addprefix $(BUILD)/,$(KERNEL_C:=.o) $(KERNEL_S:=.o))
+# The LaxFS core (laxfs/) is linked into the kernel, so that its volume API
+# can be exported to modules; sys/kern/volume.c is the glue.
+LAXFS_CORE_SRC := laxfs/src/crc32c.c laxfs/src/format.c laxfs/src/tree.c laxfs/src/fs.c
+LAXFS_CORE_OBJ := $(addprefix $(BUILD)/,$(LAXFS_CORE_SRC:.c=.c.o))
+KERNEL_OBJ := $(addprefix $(BUILD)/,$(KERNEL_C:=.o) $(KERNEL_S:=.o)) $(LAXFS_CORE_OBJ)
 
 # kernel extensions: relocatable objects, loaded from the initrd
 BOLT_OBJ   := $(BUILD)/examples/kernel/hello/hello.c.o
@@ -41,11 +45,17 @@ DRIVER_OBJ := $(BUILD)/examples/kernel/cmos/cmos.c.o
 NVME_SRC := $(wildcard drivers/nvme/*.c)
 NVME_OBJ := $(BUILD)/drivers/nvme.o
 BLOCKCHECK_OBJ := $(BUILD)/examples/kernel/blockcheck/blockcheck.c.o
+LAXCHECK_OBJ := $(BUILD)/examples/kernel/laxcheck/laxcheck.c.o
 # Test disks for the NVMe controllers: a GPT disk and an MBR disk.
 # `make check` regenerates them, since the checks write into them.
 DISK  := $(BUILD)/disk.img
 DISK1 := $(BUILD)/mbr.img
 DISKS := $(DISK) $(DISK1)
+# A LaxFS volume, built from examples/laxfs/root by the host tool in laxfs/.
+# The kernel only reads it, and it is attached to the third controller.
+LAXFS_MKFS := laxfs/build/laxfs-mkfs
+LAXFS_ROOT_FILES := $(shell find examples/laxfs/root -type f)
+LAX_IMG := $(BUILD)/laxfs.img
 
 # userspace
 USER_LIB_OBJ := $(BUILD)/usr/lib/start.S.o $(BUILD)/usr/lib/ulx.c.o
@@ -56,7 +66,7 @@ PROG_SRC := init=examples/user/init/init.c uart=examples/user/uart/uart.c \
             probe=examples/user/probe/probe.c compat=examples/user/compat/compat.c
 
 .PHONY: all run check clean
-all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso $(DISKS)
+all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso $(DISKS) $(LAX_IMG)
 
 # ---- kernel ----
 
@@ -103,6 +113,23 @@ $(DISK): sys/tools/mkdisk.py
 $(DISK1): sys/tools/mkdisk.py
 	@mkdir -p $(dir $@)
 	$(PY) sys/tools/mkdisk.py mbr $@ 32768
+
+# ---- LaxFS: the core is kernel code (it needs no libc); the volume image is
+#      built by the host tool, which has its own makefile in laxfs/ ----
+
+$(BUILD)/laxfs/src/%.c.o: laxfs/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KFLAGS) -I laxfs/include -c $< -o $@
+
+.PHONY: laxfs-tools
+laxfs-tools:
+	$(MAKE) --no-print-directory -C laxfs tools
+
+$(LAXFS_MKFS): laxfs-tools
+
+$(LAX_IMG): $(LAXFS_MKFS) $(LAXFS_ROOT_FILES)
+	@mkdir -p $(dir $@)
+	$(LAXFS_MKFS) examples/laxfs/root $@ unlax-test
 
 # ---- bolts outside the kernel tree: compiled like kernel code, then linked ----
 
@@ -167,6 +194,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
                      $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
                      $(LINUX_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
+                     $(LAXCHECK_OBJ) \
                      $(if $(LUA_SRC),$(LUA_BIN))
 	$(PY) sys/tools/mkinitrd.py $@ \
 	    userdrv:uart@io=3f8-3ff=$(BIN)/uart.elf \
@@ -178,6 +206,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    driver:cmos-rtc=$(DRIVER_OBJ) \
 	    driver:nvme=$(NVME_OBJ) \
 	    driver:blockcheck=$(BLOCKCHECK_OBJ) \
+	    driver:laxcheck=$(LAXCHECK_OBJ) \
 	    init:probe=$(BIN)/probe.elf \
 	    init:compat@compat=demo=$(BIN)/compat.elf \
 	    init:probe@compat=nope=$(BIN)/probe.elf \
@@ -206,6 +235,8 @@ QEMU_ARGS := -m 128M -no-reboot -display none \
              -device nvme,serial=unlax0,drive=disk0 \
              -drive file=$(DISK1),format=raw,if=none,id=disk1 \
              -device nvme,serial=unlax1,drive=disk1 \
+             -drive file=$(LAX_IMG),format=raw,if=none,id=disk2,readonly=on \
+             -device nvme,serial=unlax2,drive=disk2 \
              -cdrom $(BUILD)/unlax.iso -boot d
 
 run: all
@@ -244,6 +275,13 @@ check: all
 	  "part: nvme1p5 (MBR) starts at sector 10240" \
 	  "part: nvme1p6 (MBR) starts at sector 14336" \
 	  "blockcheck: nvme1p6 round trip ok" \
+	  "loaded driver 'laxcheck'" \
+	  "volume: mounted nvme2, label 'unlax-test'" \
+	  "laxcheck: /hello.txt ok (25 bytes)" \
+	  "laxcheck: /dir/sub/note.txt ok (6 bytes)" \
+	  "laxcheck: /lib/numbers.txt ok (10000 bytes)" \
+	  "laxcheck: reads past the end return nothing" \
+	  "laxcheck: all checks passed" \
 	  "\[bolt:hello\] called with 41" \
 	  "\[init\] bolt syscall returned 42" \
 	  "\[ticker\] tick 3" \
@@ -290,5 +328,6 @@ check: all
 
 clean:
 	rm -rf $(BUILD)
+	$(MAKE) --no-print-directory -C laxfs clean
 
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

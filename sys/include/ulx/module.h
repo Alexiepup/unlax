@@ -128,6 +128,19 @@ int ulx_block_read(struct ulx_block_dev *dev, uint64_t lba, uint32_t count, void
 int ulx_block_write(struct ulx_block_dev *dev, uint64_t lba, uint32_t count, const void *buf);
 int ulx_block_flush(struct ulx_block_dev *dev);
 
+/* ---- LaxFS volumes (read-only) ----
+ *
+ * A volume is a LaxFS filesystem that starts at byte 0 of a registered block
+ * device, named as the device is (for example "nvme2").  Paths are absolute
+ * and are resolved from the volume's root; ".." is refused.  Volumes are
+ * never unmounted.  Sizes are in bytes and modes are st_mode values. */
+struct ulx_volume;
+int ulx_volume_mount(const char *block_name, struct ulx_volume **out);
+int ulx_volume_resolve(struct ulx_volume *v, const char *path, uint64_t *ino);
+int ulx_volume_stat(struct ulx_volume *v, uint64_t ino, uint64_t *size, uint32_t *mode);
+int ulx_volume_read(struct ulx_volume *v, uint64_t ino, uint64_t off,
+		    void *buf, size_t len, size_t *got);
+
 /* ---- compatibility modes (bolt-only) ----
  *
  * A mode changes how a process's program image is built and how its system

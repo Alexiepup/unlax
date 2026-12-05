@@ -49,7 +49,8 @@ Everything else is either a bolt or a userspace program.
       kern/                     main, proc/sched, trap, irq, ipc, syscall, vm, pmm,
                                 elf (user programs), module (bolts/drivers), initrd,
                                 block (block device registry), part (GPT and MBR
-                                partitions), ksyms (exported symbols for modules)
+                                partitions), volume (LaxFS volumes), ksyms
+                                (exported symbols for modules)
       lib/                      freestanding string functions
       grub/grub.cfg             boot menu (Multiboot 2)
       tools/mkinitrd.py        packs the boot archive
@@ -62,6 +63,7 @@ Everything else is either a bolt or a userspace program.
       kernel/hello/             example bolt: adds syscall 64
       kernel/compat-demo/       example bolt: declares the "demo" compatibility mode
       kernel/cmos/              example kernel driver: reads the RTC
+      kernel/laxcheck/          example kernel driver: reads a LaxFS volume on nvme2
       user/init/                first ordinary program
       user/uart/                userspace driver for COM1, serves IPC
       user/ticker/              userspace driver that waits on the timer IRQ
@@ -69,9 +71,12 @@ Everything else is either a bolt or a userspace program.
       user/probe/               program with no grants; the kernel stops it on a port access
       user/compat/              program that runs under the "demo" compatibility mode
       linux/                    Linux-ABI test programs, run under the "linux" mode
+      laxfs/root/               the files of the test LaxFS volume (build/laxfs.img)
     drivers/
       nvme/                     NVMe host driver: registers each controller's namespace
                                 as a block device (nvme0, nvme1, ...)
+    laxfs/                      the LaxFS filesystem core (portable C, linked into the
+                                kernel) and its host tools; see laxfs/README.md
 
 ## Build and run
 
@@ -143,6 +148,20 @@ MBR with a primary partition and a logical pair in an extended partition.
 The `blockcheck` example writes a pattern across a command boundary on the
 whole of `nvme0`, and a marker at the start of `nvme1p6`. The host checks
 that the marker is at sector 14336 of the image.
+
+### LaxFS volumes
+
+A LaxFS volume starts at byte 0 of a block device. `ulx_volume_mount` takes a
+device name, such as `nvme2`, and returns a handle. `ulx_volume_resolve` turns
+an absolute path into an inode number, `ulx_volume_stat` gives the size and
+mode, and `ulx_volume_read` copies file data out. The filesystem core is
+portable C in `laxfs/`, linked into the kernel, so reads go through the block
+layer with no copy in userspace. Volumes are read-only and are never unmounted.
+
+Build a volume on the host with `laxfs/build/laxfs-mkfs DIR IMAGE [LABEL]`.
+`make check` builds one from `examples/laxfs/root`, attaches it as `nvme2`, and
+`examples/kernel/laxcheck` reads it at boot. Version 0 of the format differs
+from `laxfs/DESIGN.md` in the ways `laxfs/include/laxfs/fs.h` lists.
 
 ## Compatibility modes
 

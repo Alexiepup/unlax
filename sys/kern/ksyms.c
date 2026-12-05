@@ -97,6 +97,10 @@ KSYM(ulx_block_lookup);
 KSYM(ulx_block_read);
 KSYM(ulx_block_write);
 KSYM(ulx_block_flush);
+KSYM(ulx_volume_mount);
+KSYM(ulx_volume_resolve);
+KSYM(ulx_volume_stat);
+KSYM(ulx_volume_read);
 
 uintptr_t ksym_lookup(const char *name)
 {

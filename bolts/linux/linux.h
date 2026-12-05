@@ -31,6 +31,20 @@
 #define LX_PAGE    4096ULL
 #define LX_AT_FDCWD (-100L)
 
+/* State that every thread of one process shares.  The mode keeps a pointer
+ * to it in word ST_MM of the process's compatibility state.  A thread copies
+ * that pointer when it is created, so all threads reach the same block.
+ * lx_mm() makes the block on first use; it is NULL only if no memory is left. */
+#define ST_MM 0
+struct lx_fdtab;                    /* vfs.c: the open-file table */
+struct lx_mm {
+	uint64_t brk;                   /* the program break */
+	uint64_t mmap;                  /* next free address for anonymous maps */
+	uint64_t init;                  /* nonzero once brk and mmap are set */
+	struct lx_fdtab *fds;           /* open files; NULL until the first open */
+};
+struct lx_mm *lx_mm(void);          /* mode.c */
+
 /* The calls, one function per Linux system call.  Arguments and results
  * are as the Linux ABI defines them. */
 

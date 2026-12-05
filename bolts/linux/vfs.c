@@ -7,15 +7,14 @@
  * relative path is taken from the root too.  Only AT_FDCWD is accepted as a
  * directory descriptor.
  *
- * Each process's open files are a table of FD_MAX entries in one kernel
- * page, which the process keeps in the fourth word of its compatibility
- * state.  The page is taken on the first open and is not freed at exit,
- * because a mode has no exit hook yet (see the README).
+ * A process's open files are a table of FD_MAX entries in one kernel page,
+ * kept in the shared block of the process (lx_mm), so every thread sees the
+ * same descriptors.  The page is taken on the first open and is not freed at
+ * exit, because a mode has no exit hook yet (see the README).
  */
 #include "linux.h"
 
 #define LX_VOLUME     "nvme2"
-#define ST_FDTAB      3            /* compat state word; memory.c uses 0..2 */
 #define FD_FIRST      3            /* 0, 1 and 2 are the standard streams */
 #define FD_MAX        128
 #define PATH_BYTES    4096
@@ -77,19 +76,16 @@ static long lx_errno(int rc)
 
 static struct lx_fdtab *fdtab(int create)
 {
-	uint64_t *st = ulx_proc_state();
+	struct lx_mm *m = lx_mm();
 
-	if (!st[ST_FDTAB]) {
-		void *p;
-
+	if (!m)
+		return NULL;
+	if (!m->fds) {
 		if (!create)
 			return NULL;
-		p = ulx_alloc_pages(1);
-		if (!p)
-			return NULL;
-		st[ST_FDTAB] = (uint64_t)(uintptr_t)p;
+		m->fds = ulx_alloc_pages(1);
 	}
-	return (struct lx_fdtab *)(uintptr_t)st[ST_FDTAB];
+	return m->fds;
 }
 
 static struct lx_file *file_of(long fd)

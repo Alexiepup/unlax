@@ -42,6 +42,20 @@
 #define NR_newfstatat   262
 #define NR_faccessat    269
 
+struct lx_mm *lx_mm(void)
+{
+	uint64_t *st = ulx_proc_state();
+
+	if (!st[ST_MM]) {
+		void *p = ulx_alloc_pages(1);
+
+		if (!p)
+			return NULL;
+		st[ST_MM] = (uint64_t)(uintptr_t)p;
+	}
+	return (struct lx_mm *)(uintptr_t)st[ST_MM];
+}
+
 static long linux_syscall(long nr, long a0, long a1, long a2,
 			  long a3, long a4, long a5)
 {

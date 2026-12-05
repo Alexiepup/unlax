@@ -4,8 +4,8 @@
  *
  * brk grows one heap from BRK_BASE.  mmap hands out anonymous, zeroed pages
  * from MMAP_BASE upward, or at the address asked for with MAP_FIXED.  The
- * process's break and mmap cursor live in the mode's per-process state
- * (ulx_proc_state()), set up on first use.
+ * process's break and mmap cursor live in the block every thread of the
+ * process shares (lx_mm()), set up on first use.
  *
  * Protections are not enforced: mprotect succeeds, and every mapped page is
  * readable, writable and executable, as it is for native processes.
@@ -21,43 +21,42 @@
 #define MMAP_LIMIT  0x00007e0000000000ULL   /* and must stay below this  */
 #define MMAP_MAX    (1ULL << 32)            /* largest single mapping    */
 
-/* indices into the mode's per-process state */
-#define ST_BRK    0
-#define ST_MMAP   1
-#define ST_INIT   2
-
-static void state_init(uint64_t *st)
+static void state_init(struct lx_mm *m)
 {
-	if (!st[ST_INIT]) {
-		st[ST_BRK] = BRK_BASE;
-		st[ST_MMAP] = MMAP_BASE;
-		st[ST_INIT] = 1;
+	if (!m->init) {
+		m->brk = BRK_BASE;
+		m->mmap = MMAP_BASE;
+		m->init = 1;
 	}
 }
 
 long lx_brk(long req)
 {
-	uint64_t *st = ulx_proc_state();
+	struct lx_mm *m = lx_mm();
 	uint64_t cur;
 
-	state_init(st);
-	cur = st[ST_BRK];
+	if (!m)
+		return -LX_ENOMEM;
+	state_init(m);
+	cur = m->brk;
 	if (req == 0 || (uint64_t)req < BRK_BASE || (uint64_t)req >= MMAP_BASE)
 		return (long)cur;
 	if ((uint64_t)req > cur &&
 	    ulx_user_map_zero(cur, (uint64_t)req - cur) < 0)
 		return (long)cur;      /* could not grow: the old break stays */
-	st[ST_BRK] = (uint64_t)req;
+	m->brk = (uint64_t)req;
 	return req;
 }
 
 long lx_mmap(long addr, long len, long prot, long flags, long fd, long off)
 {
-	uint64_t *st = ulx_proc_state();
+	struct lx_mm *m = lx_mm();
 	uint64_t va, size;
 
 	(void)prot; (void)fd; (void)off;
-	state_init(st);
+	if (!m)
+		return -LX_ENOMEM;
+	state_init(m);
 	if (!(flags & MAP_ANONYMOUS))
 		return -LX_ENODEV;     /* no files to map */
 	if (len <= 0 || (uint64_t)len > MMAP_MAX)
@@ -71,10 +70,10 @@ long lx_mmap(long addr, long len, long prot, long flags, long fd, long off)
 		if (ulx_user_unmap(va, size) < 0)  /* replace what is there */
 			return -LX_EINVAL;
 	} else {
-		va = st[ST_MMAP];
+		va = m->mmap;
 		if (va + size > MMAP_LIMIT)
 			return -LX_ENOMEM;
-		st[ST_MMAP] = va + size;
+		m->mmap = va + size;
 	}
 	if (ulx_user_map_zero(va, size) < 0)
 		return -LX_ENOMEM;

@@ -373,4 +373,4 @@ clean:
 	rm -rf $(BUILD)
 	$(MAKE) --no-print-directory -C laxfs clean
 
--include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
+-include $(shell find $(BUILD) -name '*.d' -type f 2>/dev/null)

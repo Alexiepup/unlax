@@ -48,6 +48,7 @@ Everything else is either a bolt or a userspace program.
                                 ksyms (exported symbols for modules)
       lib/                      freestanding string functions
       bolts/hello/              example bolt: adds syscall 64
+      bolts/compat-demo/        example bolt: declares the "demo" compatibility mode
       drivers/cmos/             example kernel driver: reads the RTC
       grub/grub.cfg             boot menu (Multiboot 2)
       tools/mkinitrd.py        packs the boot archive
@@ -57,6 +58,7 @@ Everything else is either a bolt or a userspace program.
       drivers/ticker/           userspace driver that waits on the timer IRQ
       drivers/lapic/            userspace driver that maps device memory (LAPIC)
       probe/                    program with no grants; the kernel stops it on a port access
+      compat/                   program that runs under the "demo" compatibility mode
       init/                     first ordinary program
 
 ## Build and run
@@ -85,6 +87,26 @@ ends the process.
 
 Unloading modules (`module_unload`) is limited to driver processes.
 
+## Compatibility modes
+
+A bolt can change how a process is loaded and how its system calls behave.
+It declares a mode with `ulx_compat_register()`, giving it:
+
+- `load`: builds the address space from the program image. It may use the
+  ordinary ELF loader or read the image some other way, and may map extra
+  pages before the program runs.
+- `syscall`: handles every system call of a process in the mode. The core
+  and bolt tables are not consulted for that process.
+
+A process joins a mode only in its boot manifest: `name@compat=MODE`. A
+process cannot opt itself in, and drivers cannot use a mode. An unknown mode
+name fails the process at start-up. A bolt cannot be unloaded while a process
+is running in one of its modes (`ULX_EBUSY`).
+
+`bolts/compat-demo` declares the `demo` mode, and `compat/` runs under it.
+In that mode, `getpid` is refused by the core table, the numbers `0x10` to
+`0x12` mean write, getpid and exit, and a data page appears at `0x500000`.
+
 ## Design notes and known limits
 
 - **Modules are relocatable ELF objects** (ET_REL), loaded at boot from the
@@ -111,6 +133,10 @@ Unloading modules (`module_unload`) is limited to driver processes.
   full, so the sender decides what to do.
 - **Device memory is uncached and never freed.** `mmio_map` maps the frames
   with cache-disable and marks them so teardown does not return them to RAM.
+- **Compatibility modes are fixed at boot.** Only the manifest selects one,
+  and a mode has no hook for process exit or for a fault. A mode that
+  misbehaves can break its own process, but the kernel still checks every
+  user pointer the mode touches.
 - **Module unload is not reachable from unprivileged code.** Only drivers may
   call it. The kernel does not yet have a notion of users or privilege levels
   beyond that.

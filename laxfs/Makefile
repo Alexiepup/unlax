@@ -8,8 +8,7 @@ CPPFLAGS := -I include
 SAN     ?=   # e.g. make test SAN="-fsanitize=address,undefined"
 
 BUILD   := build
-CORE    := $(BUILD)/crc32c.o
-TESTS   := $(BUILD)/test_crc32c
+CORE    := $(BUILD)/crc32c.o $(BUILD)/format.o
 
 .PHONY: all test clean
 
@@ -24,8 +23,10 @@ $(BUILD)/test_%: tests/test_%.c $(CORE) | $(BUILD)
 $(BUILD):
 	mkdir -p $@
 
-test: $(BUILD)/test_crc32c
-	$(BUILD)/test_crc32c
+TEST_BINS := $(BUILD)/test_crc32c $(BUILD)/test_format
+
+test: $(TEST_BINS)
+	@for t in $(TEST_BINS); do $$t || exit 1; done
 
 clean:
 	rm -rf $(BUILD)

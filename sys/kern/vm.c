@@ -200,3 +200,30 @@ void *vm_alloc_module_pages(size_t npages)
 	module_next = base + npages * PAGE_SIZE;
 	return (void *)(uintptr_t)base;
 }
+
+/* ---- device window ----
+ *
+ * Device registers are mapped uncached (cache-disable, write-through) at
+ * DEVICE_BASE.  The frames are not RAM: they are marked PTE_DEV, so tearing
+ * down an address space never returns them to the allocator.  Like the
+ * module window, the window lives in the shared kernel half. */
+
+static uint64_t device_next = DEVICE_BASE;
+
+void *vm_map_device(uint64_t phys, uint64_t len)
+{
+	uint64_t first = ALIGN_DOWN(phys, PAGE_SIZE);
+	uint64_t last = ALIGN_UP(phys + len, PAGE_SIZE);
+	uint64_t base = device_next;
+
+	if (len == 0 || phys + len < phys || last - first > DEVICE_LIMIT - base)
+		return NULL;
+	for (uint64_t pa = first; pa < last; pa += PAGE_SIZE) {
+		if (vm_map(vm_kernel_pml4(), device_next, pa,
+			   PTE_W | PTE_PCD | PTE_PWT | PTE_DEV) < 0)
+			return NULL;
+		device_next += PAGE_SIZE;
+	}
+	return (void *)(uintptr_t)(base + (phys - first));
+}
+

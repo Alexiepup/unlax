@@ -25,6 +25,8 @@
 #define KERNEL_BASE     0xffffffff80000000ULL
 #define MODULE_BASE     0xffffffffc0000000ULL
 #define MODULE_LIMIT    0xffffffffe0000000ULL
+#define DEVICE_BASE     0xffffffffe0000000ULL  /* uncached device registers */
+#define DEVICE_LIMIT    0xfffffffff0000000ULL
 #define USER_CODE_BASE  0x0000000000400000ULL
 #define USER_STACK_TOP  0x00007ff000000000ULL
 #define USER_STACK_SIZE (64ULL << 10)

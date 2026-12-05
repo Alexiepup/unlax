@@ -62,6 +62,7 @@ static void boot_main(void)
 	pic_init();
 	sse_init();
 	syscall_init();
+	pci_init();
 
 	if (boot_find_module(&start, &end) < 0)
 		panic("no initrd");

@@ -51,6 +51,7 @@
 #define ULX_ENOMEM          (-3)
 #define ULX_EBUSY           (-4)
 #define ULX_EPERM           (-5)
+#define ULX_EIO             (-6)
 #define ULX_ENOSYS          (-38)
 
 #endif /* ULX_ABI_H */

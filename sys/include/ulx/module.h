@@ -66,6 +66,68 @@ void ulx_irq_enable(unsigned irq);
 void *ulx_alloc_pages(size_t npages);
 void ulx_free_pages(void *p, size_t npages);
 
+/* ---- PCI devices ----
+ *
+ * Devices are found by class code.  The kernel enumerates the bus once at
+ * boot; a driver asks for the index-th device of a class (ULX_PCI_ANY
+ * matches any programming interface) and gets a copy of its description.
+ */
+#define ULX_PCI_ANY      0xffu
+#define ULX_PCI_MAX_BARS 6
+
+struct ulx_pci_dev {
+	uint8_t  bus, dev, func;
+	uint16_t vendor, device;
+	uint8_t  class_code, subclass, prog_if, irq_line;
+	uint64_t bar[ULX_PCI_MAX_BARS];       /* base address, 0 if absent      */
+	uint64_t bar_size[ULX_PCI_MAX_BARS];  /* decoded size in bytes          */
+	uint8_t  bar_io[ULX_PCI_MAX_BARS];    /* 1 = I/O space, 0 = memory      */
+};
+
+/* Copy the index-th device of this class into *out.  0 on success, ULX_ENOENT if none. */
+int ulx_pci_find(uint8_t class_code, uint8_t subclass, uint8_t prog_if,
+		 unsigned index, struct ulx_pci_dev *out);
+
+/* Turn on memory decoding and bus mastering (DMA), and turn off INTx. */
+int ulx_pci_enable(const struct ulx_pci_dev *d);
+
+/* Map memory BAR `bar` uncached into the kernel.  NULL if it is absent or I/O. */
+void *ulx_pci_map_bar(const struct ulx_pci_dev *d, unsigned bar);
+
+/* ---- block devices ----
+ *
+ * A driver registers one struct ulx_block_dev per disk.  The kernel checks
+ * every request (device registered, range inside the device, buffer
+ * present) before it calls the driver.  Buffers are ordinary kernel memory;
+ * a driver that needs DMA-capable memory copies through its own buffers.
+ * A device belongs to the module that registered it, and that module cannot
+ * be unloaded while the device exists.
+ */
+#define ULX_BLOCK_NAME_MAX 16
+
+struct ulx_block_dev;
+
+struct ulx_block_ops {
+	int (*read)(struct ulx_block_dev *dev, uint64_t lba, uint32_t count, void *buf);
+	int (*write)(struct ulx_block_dev *dev, uint64_t lba, uint32_t count, const void *buf);
+	int (*flush)(struct ulx_block_dev *dev);   /* may be NULL: nothing to flush */
+};
+
+struct ulx_block_dev {
+	char      name[ULX_BLOCK_NAME_MAX];
+	uint32_t  sector_size;                /* 512, 1024, 2048 or 4096 bytes */
+	uint64_t  sectors;
+	const struct ulx_block_ops *ops;
+	void     *priv;                       /* the driver's own state          */
+};
+
+int ulx_block_register(struct ulx_block_dev *dev);
+int ulx_block_unregister(struct ulx_block_dev *dev);
+struct ulx_block_dev *ulx_block_lookup(const char *name);
+int ulx_block_read(struct ulx_block_dev *dev, uint64_t lba, uint32_t count, void *buf);
+int ulx_block_write(struct ulx_block_dev *dev, uint64_t lba, uint32_t count, const void *buf);
+int ulx_block_flush(struct ulx_block_dev *dev);
+
 /* ---- compatibility modes (bolt-only) ----
  *
  * A mode changes how a process's program image is built and how its system

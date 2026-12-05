@@ -45,6 +45,14 @@ void     vm_destroy(uint64_t pml4);                    /* frees all user memory 
 void     vm_switch(uint64_t pml4);
 int      vm_map_user_page(uint64_t pml4, uint64_t virt, uint64_t *out_pa);
 void    *vm_alloc_module_pages(size_t npages);
+void    *vm_map_device(uint64_t phys, uint64_t len);   /* uncached, never freed */
+
+/* ---- PCI (arch/x86_64/pci.c) ---- */
+void pci_init(void);                       /* enumerate bus 0..255 once at boot */
+
+/* ---- block devices (block.c) ---- */
+int  block_owner_busy(const void *owner);  /* a device of this module exists */
+void block_drop_owner(const void *owner);
 
 /* ---- architecture (arch/x86_64) ---- */
 void tss_set_kernel_stack(uint64_t rsp0);

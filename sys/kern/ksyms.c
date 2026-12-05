@@ -88,6 +88,9 @@ KSYM(ulx_user_unmap);
 KSYM(ulx_proc_set_fs_base);
 KSYM(ulx_proc_fs_base);
 KSYM(ulx_proc_state);
+KSYM(ulx_pci_find);
+KSYM(ulx_pci_enable);
+KSYM(ulx_pci_map_bar);
 
 uintptr_t ksym_lookup(const char *name)
 {

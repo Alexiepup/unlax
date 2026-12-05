@@ -30,15 +30,16 @@ KERNEL_OBJ := $(addprefix $(BUILD)/,$(KERNEL_C:=.o) $(KERNEL_S:=.o))
 
 # kernel extensions: relocatable objects, loaded from the initrd
 BOLT_OBJ   := $(BUILD)/sys/bolts/hello/hello.c.o
+COMPAT_BOLT_OBJ := $(BUILD)/sys/bolts/compat-demo/compat-demo.c.o
 DRIVER_OBJ := $(BUILD)/sys/drivers/cmos/cmos.c.o
 
 # userspace
 USER_LIB_OBJ := $(BUILD)/usr/lib/start.S.o $(BUILD)/usr/lib/ulx.c.o
 BIN := $(BUILD)/bin
-PROGS := init uart ticker lapic probe
+PROGS := init uart ticker lapic probe compat
 PROG_SRC := init=usr/init/init.c uart=usr/drivers/uart/uart.c \
             ticker=usr/drivers/ticker/ticker.c lapic=usr/drivers/lapic/lapic.c \
-            probe=usr/probe/probe.c
+            probe=usr/probe/probe.c compat=usr/compat/compat.c
 
 .PHONY: all run check clean
 all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso
@@ -78,15 +79,18 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 
 # Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
-                     $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/init.elf \
-                     $(BOLT_OBJ) $(DRIVER_OBJ)
+                     $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
+                     $(BIN)/init.elf $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) $(DRIVER_OBJ)
 	$(PY) sys/tools/mkinitrd.py $@ \
 	    userdrv:uart@io=3f8-3ff=$(BIN)/uart.elf \
 	    userdrv:ticker@irq=0=$(BIN)/ticker.elf \
 	    userdrv:lapic@mem=fee00000-fee00fff=$(BIN)/lapic.elf \
 	    bolt:hello=$(BOLT_OBJ) \
+	    bolt:compat-demo=$(COMPAT_BOLT_OBJ) \
 	    driver:cmos-rtc=$(DRIVER_OBJ) \
 	    init:probe=$(BIN)/probe.elf \
+	    init:compat@compat=demo=$(BIN)/compat.elf \
+	    init:probe@compat=nope=$(BIN)/probe.elf \
 	    init:init=$(BIN)/init.elf
 
 # ---- bootable image: GRUB loads kernel.elf (Multiboot 2) and the initrd ----
@@ -130,6 +134,15 @@ check: all
 	  "\[init\] ticker finished" \
 	  "unloaded bolt 'hello'" \
 	  "\[init\] after unload, bolt syscall returned -38" \
+	  "loaded bolt 'compat-demo'" \
+	  "compat mode 'demo' registered" \
+	  "started compat (pid [0-9]*, compat demo)" \
+	  "\[demo\] hello through the demo table" \
+	  "\[demo\] getpid answered by the mode: 4242" \
+	  "\[demo\] core getpid refused" \
+	  "\[demo\] data page ok" \
+	  "compat (pid [0-9]*) exited with status 0" \
+	  "compat mode 'nope' is not loaded" \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \
 	  "reaped probe" \

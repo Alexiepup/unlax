@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * compat.c - compatibility modes.
+ *
+ * A bolt declares a mode with ulx_compat_register() while it loads.  A
+ * process joins a mode only through its boot manifest (name@compat=MODE),
+ * never on its own.  From then on the mode's loader builds the process's
+ * address space, and the mode's syscall handler receives every system call
+ * the process makes.  The core table is not consulted for that process.
+ *
+ * A mode belongs to the bolt that declared it.  While any process is in the
+ * mode, that bolt cannot be unloaded (ULX_EBUSY).
+ *
+ * The functions at the bottom are the helpers a mode may use.  They act on
+ * the calling process, which is the one whose system call is being handled.
+ */
+#include <ulx/kernel.h>
+#include "kern.h"
+
+#define COMPAT_SLOTS 4
+
+struct compat_slot {
+	bool              used;
+	const void       *owner;          /* the module that declared the mode */
+	struct ulx_compat mode;
+};
+
+static struct compat_slot slots[COMPAT_SLOTS];
+
+int ulx_compat_register(const struct ulx_compat *mode)
+{
+	const void *owner = module_loading_owner();
+	struct compat_slot *free_slot = NULL;
+
+	if (module_loading_kind() != ULX_BOLT || !owner)
+		return -1;
+	if (!mode || !mode->name || !mode->name[0] || !mode->syscall ||
+	    strlen(mode->name) >= ULX_MODULE_NAME_MAX)
+		return -1;
+
+	for (unsigned i = 0; i < COMPAT_SLOTS; i++) {
+		struct compat_slot *s = &slots[i];
+
+		if (s->used) {
+			if (strcmp(s->mode.name, mode->name) == 0)
+				return -1;
+		} else if (!free_slot) {
+			free_slot = s;
+		}
+	}
+	if (!free_slot)
+		return -1;
+
+	free_slot->used = true;
+	free_slot->owner = owner;
+	free_slot->mode = *mode;
+	kinfo("compat mode '%s' registered\n", mode->name);
+	return 0;
+}
+
+/* name is not NUL-terminated; n is its length from the manifest. */
+const struct ulx_compat *compat_find(const char *name, size_t n)
+{
+	for (unsigned i = 0; i < COMPAT_SLOTS; i++) {
+		const struct compat_slot *s = &slots[i];
+
+		if (s->used && strncmp(s->mode.name, name, n) == 0 &&
+		    s->mode.name[n] == '\0')
+			return &s->mode;
+	}
+	return NULL;
+}
+
+void compat_drop_owner(const void *owner)
+{
+	for (unsigned i = 0; i < COMPAT_SLOTS; i++) {
+		if (slots[i].used && slots[i].owner == owner)
+			memset(&slots[i], 0, sizeof(slots[i]));
+	}
+}
+
+/* A mode is busy while any process runs in it, a zombie included: the
+ * zombie's address space still uses the mode's loader and handler. */
+int compat_owner_busy(const void *owner)
+{
+	for (unsigned i = 0; i < COMPAT_SLOTS; i++) {
+		const struct compat_slot *s = &slots[i];
+
+		if (!s->used || s->owner != owner)
+			continue;
+		for (int j = 0; j < MAX_PROCS; j++) {
+			if (procs[j].state != PROC_UNUSED && procs[j].compat == &s->mode)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/* ---- helpers for modes ---- */
+
+int ulx_proc_load_elf(uint64_t cr3, const void *image, size_t len, uint64_t *entry)
+{
+	return proc_load_elf(cr3, image, len, entry);
+}
+
+/* Map len bytes at va (page aligned) as fresh user memory and fill them. */
+int ulx_map_user_data(uint64_t cr3, uint64_t va, const void *src, size_t len)
+{
+	const uint8_t *s = src;
+
+	if (va & (PAGE_SIZE - 1) || va >= USER_LIMIT || len > USER_LIMIT - va)
+		return -1;
+	for (size_t off = 0; off < len; off += PAGE_SIZE) {
+		size_t n = len - off < PAGE_SIZE ? len - off : PAGE_SIZE;
+		uint64_t pa = 0;
+
+		if (vm_map_user_page(cr3, va + off, &pa) < 0)
+			return -1;
+		memcpy(PHYS_TO_VIRT(pa), s + off, n);
+	}
+	return 0;
+}
+
+void ulx_console_write(const void *buf, size_t len)
+{
+	const char *s = buf;
+
+	for (size_t i = 0; i < len; i++)
+		console_putc(s[i]);
+}
+
+__noreturn void ulx_proc_exit(int status)
+{
+	proc_exit(status);
+}

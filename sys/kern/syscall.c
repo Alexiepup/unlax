@@ -68,6 +68,17 @@ static int copy_to_user(uint64_t uaddr, const void *src, size_t len)
 	return 0;
 }
 
+/* For modes (see compat.c): copies on behalf of the calling process. */
+int ulx_user_copy_in(void *dst, uint64_t uaddr, size_t len)
+{
+	return copy_from_user(dst, uaddr, len);
+}
+
+int ulx_user_copy_out(uint64_t uaddr, const void *src, size_t len)
+{
+	return copy_to_user(uaddr, src, len);
+}
+
 /* Copy a NUL-terminated string of at most max-1 bytes from user space. */
 static int copy_string_from_user(char *dst, uint64_t uaddr, size_t max)
 {

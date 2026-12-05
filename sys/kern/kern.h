@@ -106,6 +106,7 @@ struct proc {
 	uint64_t           kstack_top;   /* virtual, direct-mapped          */
 	uint64_t           kstack_pa;
 	bool               driver;       /* may unload modules              */
+	const struct ulx_compat *compat; /* manifest-selected mode, or NULL  */
 	int                exit_status;
 
 	/* capabilities, all set from the boot manifest (see abi.h) */
@@ -120,6 +121,7 @@ struct proc {
 };
 
 extern struct proc *cur_proc;
+extern struct proc  procs[MAX_PROCS];
 
 struct proc *proc_by_pid(int pid);
 int  proc_create(const char *name, const void *elf, size_t len,
@@ -161,9 +163,15 @@ int  proc_load_elf(uint64_t cr3, const void *image, size_t len, uint64_t *entry)
 int  module_load(const char *name, const void *obj, size_t len, int want_kind);
 int  module_unload(const char *name);
 int  module_loading_kind(void);
+const void *module_loading_owner(void);   /* the module whose init() runs */
 void module_note_syscall(int nr);        /* while a module is being loaded */
 void module_note_irq(unsigned irq);
 uintptr_t ksym_lookup(const char *name);
+
+/* ---- compatibility modes (compat.c) ---- */
+const struct ulx_compat *compat_find(const char *name, size_t n);
+void compat_drop_owner(const void *owner);
+int  compat_owner_busy(const void *owner);
 
 /* ---- initrd (initrd.c) ---- */
 enum initrd_kind {

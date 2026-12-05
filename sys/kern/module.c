@@ -45,6 +45,11 @@ int module_loading_kind(void)
 	return loading_kind;
 }
 
+const void *module_loading_owner(void)
+{
+	return loading;
+}
+
 void module_note_syscall(int nr)
 {
 	if (loading && loading->nsys < MODULE_MAX_SYS)
@@ -69,6 +74,7 @@ static void free_area(uint64_t area, size_t npages)
 /* Undo everything a module did and forget it. */
 static void module_release(struct loaded_module *m)
 {
+	compat_drop_owner(m);
 	for (unsigned i = 0; i < m->nsys; i++)
 		syscall_bolt_unregister(m->sys[i]);
 	for (unsigned irq = 0; irq < 16; irq++) {
@@ -87,6 +93,10 @@ int module_unload(const char *name)
 
 		if (!m->used || strcmp(m->name, name) != 0)
 			continue;
+		if (compat_owner_busy(m)) {
+			kwarn("module '%s' is in use by a process\n", m->name);
+			return ULX_EBUSY;
+		}
 		if (m->exit)
 			m->exit();
 		kinfo("unloaded %s '%s'\n",

@@ -74,6 +74,13 @@ KSYM(ulx_irq_attach);
 KSYM(ulx_irq_enable);
 KSYM(ulx_alloc_pages);
 KSYM(ulx_free_pages);
+KSYM(ulx_compat_register);
+KSYM(ulx_user_copy_in);
+KSYM(ulx_user_copy_out);
+KSYM(ulx_proc_load_elf);
+KSYM(ulx_map_user_data);
+KSYM(ulx_console_write);
+KSYM(ulx_proc_exit);
 
 uintptr_t ksym_lookup(const char *name)
 {

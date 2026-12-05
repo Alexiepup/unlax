@@ -66,4 +66,34 @@ void ulx_irq_enable(unsigned irq);
 void *ulx_alloc_pages(size_t npages);
 void ulx_free_pages(void *p, size_t npages);
 
+/* ---- compatibility modes (bolt-only) ----
+ *
+ * A mode changes how a process's program image is built and how its system
+ * calls are handled.  It is selected by the boot manifest, never by the
+ * process itself:  name@compat=MODE  (see abi.h).  A process in a mode gets
+ * the mode's syscall handler for every system call, and the core table is
+ * not consulted for it.  A bolt cannot be unloaded while a process is in one
+ * of its modes.
+ */
+struct ulx_compat {
+	const char *name;
+	/* Build the address space from the image.  Return 0 and set *entry, or
+	 * a negative error.  NULL means the ordinary ELF loader. */
+	int (*load)(uint64_t cr3, const void *image, size_t len, uint64_t *entry);
+	/* Every system call of a process in this mode comes here.  Returns the
+	 * result, or a negative error. */
+	long (*syscall)(long nr, long a0, long a1, long a2,
+			long a3, long a4, long a5);
+};
+
+int ulx_compat_register(const struct ulx_compat *mode);
+
+/* Helpers for modes.  They act on the calling process (cur_proc). */
+int  ulx_user_copy_in(void *dst, uint64_t uaddr, size_t len);
+int  ulx_user_copy_out(uint64_t uaddr, const void *src, size_t len);
+int  ulx_proc_load_elf(uint64_t cr3, const void *image, size_t len, uint64_t *entry);
+int  ulx_map_user_data(uint64_t cr3, uint64_t va, const void *src, size_t len);
+void ulx_console_write(const void *buf, size_t len);
+__noreturn void ulx_proc_exit(int status);
+
 #endif /* ULX_MODULE_H */

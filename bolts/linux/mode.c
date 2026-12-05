@@ -56,6 +56,22 @@ struct lx_mm *lx_mm(void)
 	return (struct lx_mm *)(uintptr_t)st[ST_MM];
 }
 
+/* A call the mode does not implement returns -ENOSYS.  Each number is
+ * reported once, so a program that uses an unimplemented call shows which. */
+static void note_unimplemented(long nr)
+{
+	static uint8_t seen[512 / 8];
+
+	if (nr < 0 || nr >= 512) {
+		kwarn("linux: system call %ld is not implemented\n", nr);
+		return;
+	}
+	if (seen[nr / 8] & (1u << (nr % 8)))
+		return;
+	seen[nr / 8] |= (uint8_t)(1u << (nr % 8));
+	kwarn("linux: system call %ld is not implemented\n", nr);
+}
+
 static long linux_syscall(long nr, long a0, long a1, long a2,
 			  long a3, long a4, long a5)
 {
@@ -89,6 +105,7 @@ static long linux_syscall(long nr, long a0, long a1, long a2,
 	case NR_exit_group:
 		ulx_proc_exit((int)a0);
 	default:
+		note_unimplemented(nr);
 		return ULX_ENOSYS;
 	}
 }

@@ -3,7 +3,8 @@
 The kernel in this directory is deliberately small. It boots, starts
 userspace drivers, loads kernel extensions, and schedules processes. The
 system itself (drivers, services, programs) lives in userspace under
-`usr/` and in the extensions under `sys/bolts/` and `sys/drivers/`.
+`usr/`. Bolts (kernel extensions) live in `bolts/`, and every example is in
+`examples/`.
 
 License: GPL-2.0-or-later. `COPYING` holds the text of GPL version 2; every
 source file carries an SPDX line saying "or later".
@@ -47,21 +48,23 @@ Everything else is either a bolt or a userspace program.
                                 elf (user programs), module (bolts/drivers), initrd,
                                 ksyms (exported symbols for modules)
       lib/                      freestanding string functions
-      bolts/hello/              example bolt: adds syscall 64
-      bolts/compat-demo/        example bolt: declares the "demo" compatibility mode
-      (../bolts/linux/)         the Linux compatibility bolt, outside the kernel tree
-      drivers/cmos/             example kernel driver: reads the RTC
       grub/grub.cfg             boot menu (Multiboot 2)
       tools/mkinitrd.py        packs the boot archive
     usr/
       lib/                      userspace runtime: syscall wrappers, _start, linker script
-      drivers/uart/             userspace driver for COM1, serves IPC
-      drivers/ticker/           userspace driver that waits on the timer IRQ
-      drivers/lapic/            userspace driver that maps device memory (LAPIC)
-      probe/                    program with no grants; the kernel stops it on a port access
-      compat/                   program that runs under the "demo" compatibility mode
-      (../usr/linux/)           Linux-ABI test programs, run under the "linux" mode
-      init/                     first ordinary program
+    bolts/
+      linux/                    the Linux compatibility bolt (see its README)
+    examples/                   example and test code, one directory per kind
+      kernel/hello/             example bolt: adds syscall 64
+      kernel/compat-demo/       example bolt: declares the "demo" compatibility mode
+      kernel/cmos/              example kernel driver: reads the RTC
+      user/init/                first ordinary program
+      user/uart/                userspace driver for COM1, serves IPC
+      user/ticker/              userspace driver that waits on the timer IRQ
+      user/lapic/               userspace driver that maps device memory (LAPIC)
+      user/probe/               program with no grants; the kernel stops it on a port access
+      user/compat/              program that runs under the "demo" compatibility mode
+      linux/                    Linux-ABI test programs, run under the "linux" mode
 
 ## Build and run
 
@@ -106,7 +109,8 @@ process cannot opt itself in, and drivers cannot use a mode. An unknown mode
 name fails the process at start-up. A bolt cannot be unloaded while a process
 is running in one of its modes (`ULX_EBUSY`).
 
-`bolts/compat-demo` declares the `demo` mode, and `compat/` runs under it.
+`examples/kernel/compat-demo` declares the `demo` mode, and `examples/user/compat`
+runs under it.
 In that mode, `getpid` is refused by the core table, the numbers `0x10` to
 `0x12` mean write, getpid and exit, and a data page appears at `0x500000`.
 

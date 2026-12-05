@@ -55,7 +55,7 @@ page size, entry, random bytes) onto the top stack page. The start-up
 
 ## Tests
 
-Three programs under `usr/linux/` run in this mode:
+Three programs under `examples/linux/` run in this mode:
 
 - `hello.c`: freestanding, makes raw Linux calls, no libc. Checked by `make check`.
 - `musl-hello.c`: an ordinary C program built statically with `musl-gcc`

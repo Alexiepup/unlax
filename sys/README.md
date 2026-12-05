@@ -15,7 +15,8 @@ Boot, in order (`sys/kern/main.c`):
 1. CPU and memory: GDT and TSS, IDT, physical memory from the bootloader's
    memory map, and a move to a high-half stack.
 2. **Userspace drivers.** Every `userdrv` entry in the initrd becomes a
-   process with IOPL 3, so it can use port I/O directly.
+   process. It can touch only what its boot manifest grants: I/O ports,
+   IRQ lines and device memory (see the grant syntax in `include/ulx/abi.h`).
 3. **Kernel extensions**, in archive order:
    - **bolts** (`ULX_BOLT`) extend the kernel itself. A bolt may add system
      calls, numbered 64 to 255, through `ulx_syscall_register()`. Nothing
@@ -29,7 +30,8 @@ Boot, in order (`sys/kern/main.c`):
 
 The kernel offers these core system calls (`sys/include/ulx/abi.h`):
 `exit`, `yield`, `getpid`, `console_write`, `ipc_send`, `ipc_recv`,
-`svc_register`, `svc_lookup`, `irq_wait`, `irq_enable`.
+`svc_register`, `svc_lookup`, `irq_wait`, `irq_enable`, `mmio_map`,
+`module_unload`.
 
 Everything else is either a bolt or a userspace program.
 
@@ -53,6 +55,8 @@ Everything else is either a bolt or a userspace program.
       lib/                      userspace runtime: syscall wrappers, _start, linker script
       drivers/uart/             userspace driver for COM1, serves IPC
       drivers/ticker/           userspace driver that waits on the timer IRQ
+      drivers/lapic/            userspace driver that maps device memory (LAPIC)
+      probe/                    program with no grants; the kernel stops it on a port access
       init/                     first ordinary program
 
 ## Build and run
@@ -65,27 +69,48 @@ Needed: gcc, binutils, make, python3, grub2-mkrescue (with xorriso and the
 i386-pc modules) and qemu-system-x86_64. The kernel is built freestanding,
 without SSE, and does not need a cross compiler.
 
+## Capabilities
+
+A process starts with no hardware access. The boot manifest grants it
+capabilities, written after `@` in the initrd name:
+
+    uart@io=3f8-3ff             I/O ports (checked by the CPU, per-process bitmap)
+    ticker@irq=0                IRQ lines it may wait on or unmask
+    lapic@mem=fee00000-fee00fff physical ranges it may map with mmio_map
+
+Port grants are enforced by the CPU: the kernel keeps an I/O bitmap per
+process and loads it into the TSS when the process gets the CPU. A write
+to a port outside the bitmap is a general protection fault, and the kernel
+ends the process.
+
+Unloading modules (`module_unload`) is limited to driver processes.
+
 ## Design notes and known limits
 
 - **Modules are relocatable ELF objects** (ET_REL), loaded at boot from the
   initrd. The loader places their allocated sections in a window at
   `0xffffffffc0000000`, applies relocations, resolves undefined symbols
-  against `kern/ksyms.c` and refuses unknown symbols. There is no module
-  unload yet.
-- **Userspace drivers get IOPL 3**, which means every I/O port. That is
-  coarse. A per-port I/O bitmap in the TSS is the next step.
-- **No MMIO mapping for drivers yet.** A driver for a PCI device needs a
-  syscall that maps a physical range into its address space. Not built.
-- **User pages are readable and writable, and executable.** The kernel does
-  not enforce W^X or NX. This matches the project's stated goal of not
-  prioritising security, but it is a choice, not an accident.
+  against `kern/ksyms.c` and refuses unknown symbols. A module's `exit()`
+  runs on unload, and its syscalls, IRQ lines and pages are released.
+  Module virtual addresses are not reused after unload; the window only
+  grows.
+- **Address spaces are freed on exit.** A dead process's page tables, user
+  pages and kernel stack return to the allocator, and its service names and
+  port bitmap are dropped. Zombies are reaped from the scheduler, because a
+  process cannot free the stack it is still running on.
+- **User pages are readable, writable and executable.** The kernel does not
+  enforce W^X or NX. That fits the project's stated goal of not prioritising
+  security, but it is a choice, not an oversight.
 - **Single CPU.** The scheduler and the interrupt path assume one processor.
-  SMP needs per-CPU state and locks.
-- **Address spaces are not freed on exit.** Process exit leaks its page
-  tables and user pages. Fine for a boot demo; it needs fixing before
-  long-running use.
+  SMP needs per-CPU state, locks and an APIC setup. Not started.
 - **The kernel is non-preemptive.** Interrupts are off while the kernel runs,
-  except while the CPU is idle waiting for a wake-up.
+  except while the CPU is idle waiting for a wake-up. This is deliberate: it
+  keeps kernel code free of locks.
 - **Messages are copied through the kernel**, capped at 256 bytes, queued
   per process (8 deep). A send fails rather than blocks when the queue is
-  full.
+  full, so the sender decides what to do.
+- **Device memory is uncached and never freed.** `mmio_map` maps the frames
+  with cache-disable and marks them so teardown does not return them to RAM.
+- **Module unload is not reachable from unprivileged code.** Only drivers may
+  call it. The kernel does not yet have a notion of users or privilege levels
+  beyond that.

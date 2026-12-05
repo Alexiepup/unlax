@@ -91,6 +91,12 @@ KSYM(ulx_proc_state);
 KSYM(ulx_pci_find);
 KSYM(ulx_pci_enable);
 KSYM(ulx_pci_map_bar);
+KSYM(ulx_block_register);
+KSYM(ulx_block_unregister);
+KSYM(ulx_block_lookup);
+KSYM(ulx_block_read);
+KSYM(ulx_block_write);
+KSYM(ulx_block_flush);
 
 uintptr_t ksym_lookup(const char *name)
 {

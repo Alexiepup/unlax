@@ -74,6 +74,7 @@ static void free_area(uint64_t area, size_t npages)
 /* Undo everything a module did and forget it. */
 static void module_release(struct loaded_module *m)
 {
+	block_drop_owner(m);
 	compat_drop_owner(m);
 	for (unsigned i = 0; i < m->nsys; i++)
 		syscall_bolt_unregister(m->sys[i]);
@@ -93,6 +94,10 @@ int module_unload(const char *name)
 
 		if (!m->used || strcmp(m->name, name) != 0)
 			continue;
+		if (block_owner_busy(m)) {
+			kwarn("module '%s' owns a block device\n", m->name);
+			return ULX_EBUSY;
+		}
 		if (compat_owner_busy(m)) {
 			kwarn("module '%s' is in use by a process\n", m->name);
 			return ULX_EBUSY;

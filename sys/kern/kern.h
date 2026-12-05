@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * kern.h - internal interfaces between the kernel's subsystems.
+ * Not visible to modules; see <ulx/module.h> for that.
+ */
+#ifndef ULX_KERN_H
+#define ULX_KERN_H
+
+#include <ulx/kernel.h>
+#include <ulx/abi.h>
+#include <ulx/arch.h>
+#include <ulx/module.h>
+
+/* ---- boot information (boot.c) ---- */
+void boot_init(uint64_t info_phys);
+int  boot_find_module(uint64_t *start, uint64_t *end);
+void boot_each_available_range(void (*fn)(uint64_t base, uint64_t len));
+
+/* ---- physical memory (pmm.c) ---- */
+void     pmm_init(void);
+void     pmm_reserve(uint64_t start, uint64_t end);
+uint64_t pmm_alloc(void);
+uint64_t pmm_alloc_zeroed(void);
+uint64_t pmm_alloc_contig(size_t n);
+void     pmm_free(uint64_t pa);
+size_t   pmm_free_pages(void);
+
+/* ---- virtual memory (vm.c) ---- */
+uint64_t vm_kernel_pml4(void);
+int      vm_map(uint64_t pml4, uint64_t virt, uint64_t phys, uint64_t flags);
+uint64_t vm_translate(uint64_t pml4, uint64_t virt);   /* 0 if unmapped */
+uint64_t vm_new_address_space(void);
+void     vm_switch(uint64_t pml4);
+int      vm_map_user_page(uint64_t pml4, uint64_t virt, uint64_t *out_pa);
+void    *vm_alloc_module_pages(size_t npages);
+
+/* ---- architecture (arch/x86_64) ---- */
+void tss_set_kernel_stack(uint64_t rsp0);
+void gdt_init(void);
+void idt_init(void);
+void pic_init(void);
+void pic_unmask(unsigned irq);
+void pic_mask(unsigned irq);
+void pic_eoi(unsigned irq);
+void pit_init(unsigned hz);
+void console_putc(char c);
+void serial_init(void);
+void switch_context(uint64_t *save_ksp, uint64_t next_ksp);
+void call_on_stack(void *stack_top, void (*fn)(void));
+extern char intr_return[];
+
+/* ---- user memory access (syscall.c) ---- */
+#define USER_LIMIT 0x0000800000000000ULL
+
+/* ---- processes and scheduling (proc.c) ---- */
+#define MAX_PROCS     32
+#define KSTACK_PAGES  4
+#define IPC_QUEUE_LEN 8
+
+enum proc_state {
+	PROC_UNUSED = 0,
+	PROC_RUNNABLE,
+	PROC_BLOCKED,
+	PROC_ZOMBIE,
+};
+
+enum block_reason {
+	BLOCK_NONE = 0,
+	BLOCK_IPC_RECV,
+	BLOCK_IRQ,
+};
+
+struct ipc_msg {
+	int      src;
+	uint16_t len;
+	uint8_t  data[IPC_MSG_MAX];
+};
+
+struct proc {
+	int                pid;
+	char               name[32];
+	enum proc_state    state;
+	enum block_reason  why;
+	uint64_t           cr3;          /* address space (physical)        */
+	uint64_t           ksp;          /* saved kernel stack pointer      */
+	uint64_t           kstack_top;   /* virtual, direct-mapped          */
+	uint64_t           kstack_pa;
+	bool               driver;       /* granted IOPL 3                  */
+	int                exit_status;
+	int                wait_irq;     /* valid while BLOCK_IRQ           */
+
+	struct ipc_msg     queue[IPC_QUEUE_LEN];
+	unsigned           q_head, q_count;
+};
+
+extern struct proc *cur_proc;
+
+struct proc *proc_by_pid(int pid);
+int  proc_create(const char *name, const void *elf, size_t len, bool driver);
+void proc_block(enum block_reason why);
+void proc_wake(struct proc *p);
+__noreturn void proc_exit(int status);
+int  proc_user_live_count(void);
+void sched_start(void);      /* never returns */
+void sched_tick(void);       /* timer: maybe preempt */
+void sched_yield(void);
+
+/* ---- IPC (ipc.c) ---- */
+int  ipc_send(int dst_pid, const void *buf, size_t len);
+long ipc_recv(void *buf, size_t maxlen, int *src_pid);   /* blocks */
+int  svc_register(const char *name);
+int  svc_lookup(const char *name);
+
+/* ---- IRQ lines (irq.c) ---- */
+void irq_dispatch(unsigned irq);
+int  irq_wait_user(unsigned irq);
+int  irq_kernel_attach(unsigned irq, ulx_irq_handler_fn fn, void *arg);
+void irq_enable_line(unsigned irq);
+
+/* ---- syscalls (syscall.c) ---- */
+void syscall_init(void);
+long syscall_dispatch(unsigned nr, long a0, long a1, long a2,
+		      long a3, long a4, long a5);
+int  syscall_bolt_register(int nr, ulx_syscall_fn fn, const char *name);
+
+/* ---- trap entry (trap.c) ---- */
+void isr_dispatch(struct trap_frame *tf);
+
+/* ---- programs and modules ---- */
+int  proc_load_elf(uint64_t cr3, const void *image, size_t len, uint64_t *entry);
+int  module_load(const char *name, const void *obj, size_t len, int want_kind);
+int  module_loading_kind(void);
+uintptr_t ksym_lookup(const char *name);
+
+/* ---- initrd (initrd.c) ---- */
+enum initrd_kind {
+	INITRD_PROGRAM = 1,   /* ET_EXEC: normal user process         */
+	INITRD_USERDRV = 2,   /* ET_EXEC: user process with IOPL 3   */
+	INITRD_BOLT    = 3,   /* ET_REL: kernel extension (syscalls) */
+	INITRD_DRIVER  = 4,   /* ET_REL: kernel driver               */
+};
+
+struct initrd_entry {
+	uint32_t kind;
+	const char *name;
+	const void *data;
+	size_t size;
+};
+
+int initrd_open(uint64_t phys, uint64_t end);
+int initrd_next(struct initrd_entry *e);   /* 1 = got one, 0 = end */
+
+#endif /* ULX_KERN_H */

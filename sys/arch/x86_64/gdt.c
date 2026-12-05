@@ -61,6 +61,13 @@ void tss_set_kernel_stack(uint64_t rsp0)
 #define MSR_SFMASK  0xC0000084u
 #define EFER_SCE    (1ULL << 0)
 
+#define MSR_FS_BASE 0xC0000100u
+
+void arch_set_fs_base(uint64_t base)
+{
+	wrmsr(MSR_FS_BASE, base);
+}
+
 void syscall_msr_init(void)
 {
 	/* STAR: kernel CS is SEL_KCODE (SS follows it, as SEL_KDATA does).  The

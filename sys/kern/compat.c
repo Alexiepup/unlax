@@ -129,6 +129,85 @@ void ulx_console_write(const void *buf, size_t len)
 		console_putc(s[i]);
 }
 
+/* Copy into a process's address space, which need not be the running one. */
+int ulx_write_user(uint64_t cr3, uint64_t va, const void *src, size_t len)
+{
+	const uint8_t *s = src;
+
+	if (va >= USER_LIMIT || len > USER_LIMIT - va)
+		return -1;
+	while (len) {
+		uint64_t pa = vm_translate(cr3, va);
+		size_t chunk = PAGE_SIZE - (va & (PAGE_SIZE - 1));
+
+		if (!pa)
+			return -1;
+		if (chunk > len)
+			chunk = len;
+		memcpy(PHYS_TO_VIRT(pa), s, chunk);
+		s += chunk;
+		va += chunk;
+		len -= chunk;
+	}
+	return 0;
+}
+
+/* Make the pages covering [va, va+len) present in the calling process.
+ * New pages are zeroed; pages already present are left as they are. */
+int ulx_user_map_zero(uint64_t va, size_t len)
+{
+	uint64_t end;
+
+	if (va >= USER_LIMIT || len > USER_LIMIT - va)
+		return -1;
+	end = ALIGN_UP(va + len, PAGE_SIZE);
+	for (uint64_t a = va & ~(uint64_t)(PAGE_SIZE - 1); a < end; a += PAGE_SIZE) {
+		if (vm_translate(cur_proc->cr3, a))
+			continue;
+		if (vm_map_user_page(cur_proc->cr3, a, NULL) < 0)
+			return -1;
+	}
+	return 0;
+}
+
+/* Unmap the pages covering [va, va+len) in the calling process and free them. */
+int ulx_user_unmap(uint64_t va, size_t len)
+{
+	uint64_t end;
+
+	if (va >= USER_LIMIT || len > USER_LIMIT - va)
+		return -1;
+	end = ALIGN_UP(va + len, PAGE_SIZE);
+	for (uint64_t a = va & ~(uint64_t)(PAGE_SIZE - 1); a < end; a += PAGE_SIZE) {
+		uint64_t pa = vm_unmap(cur_proc->cr3, a);
+
+		if (pa)
+			pmm_free(pa);
+	}
+	return 0;
+}
+
+/* The thread pointer.  It is saved with the process and reloaded on switch. */
+int ulx_proc_set_fs_base(uint64_t base)
+{
+	if (base >= USER_LIMIT)
+		return -1;
+	cur_proc->fs_base = base;
+	arch_set_fs_base(base);
+	return 0;
+}
+
+uint64_t ulx_proc_fs_base(void)
+{
+	return cur_proc->fs_base;
+}
+
+/* Scratch words that belong to the calling process's compatibility mode. */
+uint64_t *ulx_proc_state(void)
+{
+	return cur_proc->cstate;
+}
+
 int ulx_current_pid(void)
 {
 	return cur_proc->pid;

@@ -19,8 +19,10 @@
 static const char page_text[] = "data page ok\n";
 static const char prefix[] = "[demo] ";
 
-static int demo_load(uint64_t cr3, const void *image, size_t len, uint64_t *entry)
+static int demo_load(uint64_t cr3, const void *image, size_t len,
+		     uint64_t *entry, uint64_t *sp)
 {
+	(void)sp;                 /* the default stack pointer is fine */
 	if (ulx_proc_load_elf(cr3, image, len, entry) < 0)
 		return -1;
 	return ulx_map_user_data(cr3, DEMO_PAGE, page_text, sizeof(page_text));

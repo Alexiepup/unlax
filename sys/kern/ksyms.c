@@ -82,6 +82,12 @@ KSYM(ulx_map_user_data);
 KSYM(ulx_console_write);
 KSYM(ulx_proc_exit);
 KSYM(ulx_current_pid);
+KSYM(ulx_write_user);
+KSYM(ulx_user_map_zero);
+KSYM(ulx_user_unmap);
+KSYM(ulx_proc_set_fs_base);
+KSYM(ulx_proc_fs_base);
+KSYM(ulx_proc_state);
 
 uintptr_t ksym_lookup(const char *name)
 {

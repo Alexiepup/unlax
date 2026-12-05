@@ -83,6 +83,7 @@ static void switch_to(struct proc *next)
 		tss_load_iomap(next->iomap);
 		iomap_owner = next;
 	}
+	arch_set_fs_base(next->fs_base);
 	vm_switch(next->cr3);
 	switch_context(prev ? &prev->ksp : &boot_ksp, next->ksp);
 }
@@ -192,7 +193,7 @@ void sched_start(void)
 
 /* Lay out the first frame a new process will "return" into.  User code
  * runs at IOPL 0; its port access is decided by the I/O bitmap alone. */
-static void build_initial_stack(struct proc *p, uint64_t entry)
+static void build_initial_stack(struct proc *p, uint64_t entry, uint64_t sp)
 {
 	struct trap_frame *tf;
 	uint64_t *ret;
@@ -203,7 +204,7 @@ static void build_initial_stack(struct proc *p, uint64_t entry)
 	tf->cs = SEL_UCODE;
 	tf->ss = SEL_UDATA;
 	tf->rflags = RFLAGS_IF | 0x2;
-	tf->rsp = USER_STACK_TOP - 8;
+	tf->rsp = sp;
 
 	/* switch_context frame: six callee-saved registers, then the return
 	 * address, which is intr_return; it then consumes the trap frame. */
@@ -334,10 +335,10 @@ static int apply_grants(struct proc *p, const char *spec)
 
 /* The image is built by the process's mode when it has one. */
 static int load_image(const struct proc *p, uint64_t cr3,
-		      const void *elf, size_t len, uint64_t *entry)
+		      const void *elf, size_t len, uint64_t *entry, uint64_t *sp)
 {
 	if (p->compat && p->compat->load)
-		return p->compat->load(cr3, elf, len, entry);
+		return p->compat->load(cr3, elf, len, entry, sp);
 	return proc_load_elf(cr3, elf, len, entry);
 }
 
@@ -345,7 +346,7 @@ int proc_create(const char *name, const void *elf, size_t len,
 		bool driver, const char *grants)
 {
 	struct proc *p = NULL;
-	uint64_t entry = 0, kpa = 0, cr3;
+	uint64_t entry = 0, kpa = 0, cr3, sp = USER_STACK_TOP - 8;
 	int rc;
 
 	for (int i = 0; i < MAX_PROCS; i++) {
@@ -378,17 +379,19 @@ int proc_create(const char *name, const void *elf, size_t len,
 		rc = ULX_ENOMEM;
 		goto fail_slot;
 	}
-	if (load_image(p, cr3, elf, len, &entry) < 0) {
-		kwarn("%s: bad program image\n", name);
-		rc = ULX_EINVAL;
-		goto fail_vm;
-	}
+	/* The stack is mapped first: a mode's loader may write its start-up
+	 * data there (argv, auxiliary vector) and return the stack pointer. */
 	for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE;
 	     va < USER_STACK_TOP; va += PAGE_SIZE) {
 		if (vm_map_user_page(cr3, va, NULL) < 0) {
 			rc = ULX_ENOMEM;
 			goto fail_vm;
 		}
+	}
+	if (load_image(p, cr3, elf, len, &entry, &sp) < 0) {
+		kwarn("%s: bad program image\n", name);
+		rc = ULX_EINVAL;
+		goto fail_vm;
 	}
 
 	kpa = pmm_alloc_contig(KSTACK_PAGES);
@@ -402,7 +405,7 @@ int proc_create(const char *name, const void *elf, size_t len,
 	p->kstack_pa = kpa;
 	p->kstack_top = (uint64_t)(uintptr_t)PHYS_TO_VIRT(kpa) + KSTACK_PAGES * PAGE_SIZE;
 	p->mmio_next = USER_MMIO_BASE;
-	build_initial_stack(p, entry);
+	build_initial_stack(p, entry, sp);
 	p->state = PROC_RUNNABLE;
 
 	if (p->compat)

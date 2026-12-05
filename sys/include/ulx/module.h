@@ -79,7 +79,11 @@ struct ulx_compat {
 	const char *name;
 	/* Build the address space from the image.  Return 0 and set *entry, or
 	 * a negative error.  NULL means the ordinary ELF loader. */
-	int (*load)(uint64_t cr3, const void *image, size_t len, uint64_t *entry);
+	/* The stack pages are already mapped.  Set *entry, and *sp to the
+	 * initial user stack pointer (default USER_STACK_TOP - 8).  Return 0,
+	 * or a negative error. */
+	int (*load)(uint64_t cr3, const void *image, size_t len,
+		    uint64_t *entry, uint64_t *sp);
 	/* Every system call of a process in this mode comes here.  Returns the
 	 * result, or a negative error. */
 	long (*syscall)(long nr, long a0, long a1, long a2,
@@ -95,6 +99,14 @@ int  ulx_proc_load_elf(uint64_t cr3, const void *image, size_t len, uint64_t *en
 int  ulx_map_user_data(uint64_t cr3, uint64_t va, const void *src, size_t len);
 void ulx_console_write(const void *buf, size_t len);
 int  ulx_current_pid(void);
+
+/* Memory and thread state.  Map/unmap act on the calling process. */
+int      ulx_write_user(uint64_t cr3, uint64_t va, const void *src, size_t len);
+int      ulx_user_map_zero(uint64_t va, size_t len);
+int      ulx_user_unmap(uint64_t va, size_t len);
+int      ulx_proc_set_fs_base(uint64_t base);
+uint64_t ulx_proc_fs_base(void);
+uint64_t *ulx_proc_state(void);
 __noreturn void ulx_proc_exit(int status);
 
 #endif /* ULX_MODULE_H */

@@ -58,6 +58,10 @@ struct job {
 
 static int shared_fd = -1;
 
+/* All workers wait here once they have read their tid, so every one is
+ * alive at the same time: pids are reused after a thread exits. */
+static pthread_barrier_t tids_read;
+
 static void *worker(void *p)
 {
 	struct job *j = p;
@@ -65,6 +69,7 @@ static void *worker(void *p)
 
 	j->pid = getpid();
 	j->tid = (pid_t)syscall(SYS_gettid);
+	pthread_barrier_wait(&tids_read);
 	j->buf = malloc(BIG);            /* 1 MiB: an anonymous mapping */
 	if (j->buf)
 		memset(j->buf, j->id + 1, BIG);
@@ -123,6 +128,7 @@ int main(void)
 	/* 2 */
 	shared_fd = open("/hello.txt", O_RDONLY);
 	check(shared_fd >= 0, "main opened a file on the volume");
+	pthread_barrier_init(&tids_read, NULL, NTHREADS);
 	for (int i = 0; i < NTHREADS; i++) {
 		jobs[i].id = i;
 		jobs[i].buf = NULL;
@@ -131,6 +137,7 @@ int main(void)
 	}
 	for (int i = 0; i < NTHREADS; i++)
 		pthread_join(th[i], NULL);
+	pthread_barrier_destroy(&tids_read);
 	{
 		int pids = 0, tids = 0, files = 0;
 

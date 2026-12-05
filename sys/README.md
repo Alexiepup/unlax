@@ -70,8 +70,9 @@ Everything else is either a bolt or a userspace program.
     make check      # boot under QEMU and verify the boot log
 
 Needed: gcc, binutils, make, python3, grub2-mkrescue (with xorriso and the
-i386-pc modules) and qemu-system-x86_64. The kernel is built freestanding,
-without SSE, and does not need a cross compiler.
+i386-pc modules) and qemu-system-x86_64. The Linux test program needs
+`musl-gcc` (the musl package). `LUA_SRC` is optional; see above. The kernel
+is built freestanding, without SSE, and does not need a cross compiler.
 
 ## Capabilities
 
@@ -118,23 +119,47 @@ Only a process in a compatibility mode has a table for that instruction;
 any other process gets `-ENOSYS`.
 
 The ABI (numbers, registers, `-errno` returns) follows the Linux tree's
-`arch/x86/entry/syscalls/syscall_64.tbl`. The calls implemented so far are:
+`arch/x86/entry/syscalls/syscall_64.tbl`. The mode's loader builds the
+start-up stack that a Linux `_start` expects: `argc` (1), `argv[0]`, an empty
+environment, and the auxiliary vector (program headers, page size, entry,
+random bytes). The calls implemented are:
 
-| nr  | call         | behaviour here                                  |
-|-----|--------------|-------------------------------------------------|
-| 0   | read         | fd 0 gives end of file; other fds `-EBADF`      |
-| 1   | write        | fd 1 and 2 go to the console; other fds `-EBADF` |
-| 39  | getpid       | the process's pid                               |
-| 60  | exit         | ends the process                                |
-| 63  | uname        | sysname `Linux`, machine `x86_64`               |
-| 231 | exit_group   | ends the process                                |
+| nr  | call            | behaviour here                                         |
+|-----|-----------------|--------------------------------------------------------|
+| 0   | read            | fd 0 gives end of file; other fds `-EBADF`             |
+| 1   | write           | fd 1 and 2 go to the console; other fds `-EBADF`       |
+| 9   | mmap            | anonymous mappings only, zeroed                        |
+| 10  | mprotect        | accepted; protections are not enforced                 |
+| 11  | munmap          | unmaps and frees the pages                             |
+| 12  | brk             | one heap, growing from `0x10000000000`                 |
+| 13  | rt_sigaction    | accepted; no signal is ever delivered                  |
+| 14  | rt_sigprocmask  | accepted; no signal is ever delivered                  |
+| 16  | ioctl           | `-ENOTTY`: there are no terminals                      |
+| 20  | writev          | as `write`, for each vector                            |
+| 39  | getpid          | the process's pid                                      |
+| 60  | exit            | ends the process                                       |
+| 63  | uname           | sysname `Linux`, machine `x86_64`                      |
+| 158 | arch_prctl      | `ARCH_SET_FS` and `ARCH_GET_FS`; the FS base is saved per process |
+| 218 | set_tid_address | returns the pid                                        |
+| 231 | exit_group      | ends the process                                       |
 
-Every other number returns `-ENOSYS`. `usr/linux/hello.c` is a freestanding
-program that calls these directly, with no libc. It is the test.
+Every other number returns `-ENOSYS`.
 
-Not done: `mmap`, `brk`, `arch_prctl` and the rest a libc needs at start-up,
-so a static glibc or musl binary will not run yet. Dynamic linking is not
-supported; the image must be a static ET_EXEC.
+Three test programs run under the mode, and `make check` verifies the output
+of the first two:
+
+- `usr/linux/hello.c`: freestanding, makes raw Linux calls, no libc.
+- `usr/linux/musl-hello.c`: an ordinary C program built statically with
+  `musl-gcc`. It uses `printf`, `malloc`, `uname` and `getpid`, and exits
+  with status 3.
+- `usr/linux/lua-run.c`: runs a script with the Lua 5.5 library, built
+  statically with musl. It is built only when `LUA_SRC` names a Lua source
+  tree (`make check LUA_SRC=/path/to/lua-5.5.1`).
+
+Limits: there are no files, so programs cannot open anything; no signal is
+ever delivered; dynamic linking is not supported (the image must be a static
+ET_EXEC); the manifest cannot pass arguments or environment, so `lua-run` has
+its script compiled in rather than running the `lua` binary with arguments.
 
 ## Design notes and known limits
 
@@ -162,8 +187,10 @@ supported; the image must be a static ET_EXEC.
   full, so the sender decides what to do.
 - **Device memory is uncached and never freed.** `mmio_map` maps the frames
   with cache-disable and marks them so teardown does not return them to RAM.
-- **The Linux mode covers six calls.** A real libc needs more (see above),
-  and nothing is done about signals, threads or files.
+- **The Linux mode has no files, signals or threads.** Its calls are listed
+  above; everything else returns `-ENOSYS`.
+- **User code may use SSE.** The kernel is built without it. SSE state is
+  saved per process on every switch, so one process cannot corrupt another's.
 - **Compatibility modes are fixed at boot.** Only the manifest selects one,
   and a mode has no hook for process exit or for a fault. A mode that
   misbehaves can break its own process, but the kernel still checks every

@@ -14,23 +14,41 @@
 #include <ulx/elf.h>
 
 /* negated errno values, as Linux returns them in %rax */
+#define LX_ENOENT   2
+#define LX_EIO      5
 #define LX_EBADF    9
 #define LX_ENOMEM  12
 #define LX_EFAULT  14
 #define LX_ENODEV  19
+#define LX_ENOTDIR 20
+#define LX_EISDIR  21
 #define LX_EINVAL  22
+#define LX_EMFILE  24
 #define LX_ENOTTY  25
+#define LX_EROFS   30
+#define LX_ENAMETOOLONG 36
 
 #define LX_PAGE    4096ULL
+#define LX_AT_FDCWD (-100L)
 
 /* The calls, one function per Linux system call.  Arguments and results
  * are as the Linux ABI defines them. */
 
-/* files.c: only the standard streams exist */
+/* files.c: the standard streams go to the console; other fds are files */
 long lx_read(long fd, long uaddr, long count);
 long lx_write(long fd, long uaddr, long count);
 long lx_writev(long fd, long uiov, long iovcnt);
 long lx_ioctl(long fd, long req, long arg);
+
+/* vfs.c: files on the LaxFS volume (read-only) */
+long lx_openat(long dirfd, long path, long flags, long mode);
+long lx_close(long fd);
+long lx_vfs_read(long fd, long uaddr, long count);
+long lx_lseek(long fd, long off, long whence);
+long lx_getdents64(long fd, long uaddr, long count);
+long lx_fstat(long fd, long uaddr);
+long lx_newfstatat(long dirfd, long path, long uaddr, long flags);
+long lx_faccessat(long dirfd, long path, long mode);
 
 /* memory.c */
 long lx_brk(long req);

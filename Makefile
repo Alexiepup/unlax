@@ -158,6 +158,12 @@ $(LINUX_MUSL_BIN): examples/linux/musl-hello.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
 
+# The same, reading files from the LaxFS volume on nvme2.
+LINUX_VOLUME_BIN := $(BIN)/linux-volume.elf
+$(LINUX_VOLUME_BIN): examples/linux/volume.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
+
 # Optional: a real Lua 5.5 interpreter library, built with musl.  Give the
 # Lua source tree with LUA_SRC=/path/to/lua-5.5.1 and the build adds a
 # Lua-running program to the initrd and checks its output.
@@ -192,7 +198,7 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 # Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
-                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
+                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
                      $(LINUX_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
                      $(LAXCHECK_OBJ) \
                      $(if $(LUA_SRC),$(LUA_BIN))
@@ -212,6 +218,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    init:probe@compat=nope=$(BIN)/probe.elf \
 	    init:linux-hello@compat=linux=$(LINUX_BIN) \
 	    init:linux-musl@compat=linux=$(LINUX_MUSL_BIN) \
+	    init:linux-volume@compat=linux=$(LINUX_VOLUME_BIN) \
 	    $(if $(LUA_SRC),init:linux-lua@compat=linux=$(LUA_BIN)) \
 	    init:init=$(BIN)/init.elf
 
@@ -310,6 +317,14 @@ check: all
 	  "heap works" \
 	  "uname: Linux, pid ok: 1" \
 	  "linux-musl (pid [0-9]*) exited with status 3" \
+	  "started linux-volume (pid [0-9]*, compat linux)" \
+	  "volume: /hello.txt: hello from a LaxFS volume" \
+	  "volume: /lib/numbers.txt verified (10000 bytes)" \
+	  "volume: root has 3 entries, all expected" \
+	  "volume: /nope: missing file refused" \
+	  "volume: write refused, read-only" \
+	  "volume: all checks passed" \
+	  "linux-volume (pid [0-9]*) exited with status 0" \
 	  $(LUA_CHECK) \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \

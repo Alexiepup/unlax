@@ -16,6 +16,12 @@
 
 #define NR_read           0
 #define NR_write          1
+#define NR_open           2
+#define NR_close          3
+#define NR_stat           4
+#define NR_fstat          5
+#define NR_lstat          6
+#define NR_lseek          8
 #define NR_mmap           9
 #define NR_mprotect      10
 #define NR_munmap        11
@@ -24,12 +30,17 @@
 #define NR_rt_sigprocmask 14
 #define NR_ioctl         16
 #define NR_writev        20
+#define NR_access        21
 #define NR_getpid        39
 #define NR_exit          60
 #define NR_uname         63
 #define NR_arch_prctl   158
 #define NR_set_tid_addr 218
+#define NR_getdents64   217
 #define NR_exit_group   231
+#define NR_openat       257
+#define NR_newfstatat   262
+#define NR_faccessat    269
 
 static long linux_syscall(long nr, long a0, long a1, long a2,
 			  long a3, long a4, long a5)
@@ -37,6 +48,17 @@ static long linux_syscall(long nr, long a0, long a1, long a2,
 	switch (nr) {
 	case NR_read:           return lx_read(a0, a1, a2);
 	case NR_write:          return lx_write(a0, a1, a2);
+	case NR_open:           return lx_openat(LX_AT_FDCWD, a0, a1, a2);
+	case NR_openat:         return lx_openat(a0, a1, a2, a3);
+	case NR_close:          return lx_close(a0);
+	case NR_stat:           return lx_newfstatat(LX_AT_FDCWD, a0, a1, 0);
+	case NR_lstat:          return lx_newfstatat(LX_AT_FDCWD, a0, a1, 0);
+	case NR_fstat:          return lx_fstat(a0, a1);
+	case NR_newfstatat:     return lx_newfstatat(a0, a1, a2, a3);
+	case NR_lseek:          return lx_lseek(a0, a1, a2);
+	case NR_access:         return lx_faccessat(LX_AT_FDCWD, a0, a1);
+	case NR_faccessat:      return lx_faccessat(a0, a1, a2);
+	case NR_getdents64:     return lx_getdents64(a0, a1, a2);
 	case NR_writev:         return lx_writev(a0, a1, a2);
 	case NR_ioctl:          return lx_ioctl(a0, a1, a2);
 	case NR_mmap:           return lx_mmap(a0, a1, a2, a3, a4, a5);

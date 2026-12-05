@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * files.c - read, write, writev and ioctl.  There are no files: only the
- * standard streams exist, and they go to the console.
+ * files.c - read, write, writev and ioctl.  The standard streams go to the
+ * console; standard input is empty.  Other descriptors belong to vfs.c.
  */
 #include "linux.h"
 
@@ -13,10 +13,9 @@ struct lx_iovec {
 
 long lx_read(long fd, long uaddr, long count)
 {
-	(void)uaddr; (void)count;
 	if (fd == 0)
 		return 0;              /* standard input is empty: end of file */
-	return -LX_EBADF;
+	return lx_vfs_read(fd, uaddr, count);
 }
 
 long lx_write(long fd, long uaddr, long count)

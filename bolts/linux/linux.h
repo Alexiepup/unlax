@@ -27,6 +27,7 @@
 #define LX_ENOTTY  25
 #define LX_EROFS   30
 #define LX_ENAMETOOLONG 36
+#define LX_ERANGE  34
 
 #define LX_PAGE    4096ULL
 /* The volume a Linux program's files and libraries come from (see vfs.c). */
@@ -66,12 +67,21 @@ long lx_getdents64(long fd, long uaddr, long count);
 long lx_fstat(long fd, long uaddr);
 long lx_newfstatat(long dirfd, long path, long uaddr, long flags);
 long lx_faccessat(long dirfd, long path, long mode);
+long lx_fcntl(long fd, long cmd, long arg);
+long lx_flock(long fd, long op);
+long lx_ftruncate(long fd, long len);
+long lx_fallocate(long fd, long mode, long off, long len);
+long lx_mkdir(long path, long mode);
+long lx_unlink(long path);
+long lx_readlink(long dirfd, long path, long buf, long size);
+long lx_getcwd(long uaddr, long size);
 
 /* memory.c */
 long lx_brk(long req);
 long lx_mmap(long addr, long len, long prot, long flags, long fd, long off);
 long lx_munmap(long addr, long len);
 long lx_mprotect(long addr, long len, long prot);
+long lx_madvise(long addr, long len, long advice);
 
 /* signal.c: accepted, never delivered */
 long lx_rt_sigaction(long sig, long act, long oact, long sigsetsize);
@@ -80,6 +90,8 @@ long lx_rt_sigprocmask(long how, long set, long oset, long sigsetsize);
 /* process.c */
 long lx_arch_prctl(long code, long addr);
 long lx_uname(long uaddr);
+long lx_prctl(long option);
+long lx_prlimit64(long resource, long uold);
 
 /* loader.c: the image and the start-up stack a Linux _start expects */
 int lx_load(uint64_t cr3, const void *image, size_t len,

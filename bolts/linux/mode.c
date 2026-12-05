@@ -15,6 +15,24 @@
 #include "linux.h"
 
 #define NR_read           0
+#define NR_madvise        28
+#define NR_fcntl          72
+#define NR_flock          73
+#define NR_ftruncate      77
+#define NR_getcwd         79
+#define NR_mkdir          83
+#define NR_unlink         87
+#define NR_readlink       89
+#define NR_getuid        102
+#define NR_getgid        104
+#define NR_geteuid       107
+#define NR_getegid       108
+#define NR_setpriority   141
+#define NR_sched_setaffinity 203
+#define NR_sched_setscheduler 144
+#define NR_prctl         157
+#define NR_fallocate     285
+#define NR_prlimit64     302
 #define NR_pread64        17
 #define NR_write          1
 #define NR_open           2
@@ -90,6 +108,27 @@ static long linux_syscall(long nr, long a0, long a1, long a2,
 	case NR_lseek:          return lx_lseek(a0, a1, a2);
 	case NR_access:         return lx_faccessat(LX_AT_FDCWD, a0, a1);
 	case NR_faccessat:      return lx_faccessat(a0, a1, a2);
+	case NR_fcntl:          return lx_fcntl(a0, a1, a2);
+	case NR_flock:          return lx_flock(a0, a1);
+	case NR_ftruncate:      return lx_ftruncate(a0, a1);
+	case NR_fallocate:      return lx_fallocate(a0, a1, a2, a3);
+	case NR_mkdir:          return lx_mkdir(a0, a1);
+	case NR_unlink:         return lx_unlink(a0);
+	case NR_readlink:       return lx_readlink(LX_AT_FDCWD, a0, a1, a2);
+	case NR_getcwd:         return lx_getcwd(a0, a1);
+	case NR_madvise:        return lx_madvise(a0, a1, a2);
+	case NR_prctl:          return lx_prctl(a0);
+	case NR_prlimit64:      return lx_prlimit64(a1, a3);
+	/* The mode runs as root, on the one CPU, at one priority. */
+	case NR_getuid:
+	case NR_getgid:
+	case NR_geteuid:
+	case NR_getegid:
+		return 0;
+	case NR_sched_setaffinity:
+	case NR_sched_setscheduler:
+	case NR_setpriority:
+		return 0;                  /* accepted; scheduling is unchanged */
 	case NR_getdents64:     return lx_getdents64(a0, a1, a2);
 	case NR_writev:         return lx_writev(a0, a1, a2);
 	case NR_ioctl:          return lx_ioctl(a0, a1, a2);

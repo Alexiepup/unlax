@@ -401,3 +401,96 @@ long lx_faccessat(long dirfd, long upath, long mode)
 		return rc;
 	return (mode & W_OK) ? -LX_EROFS : 0;
 }
+
+/* The descriptor calls.  Nothing is ever executed, so close-on-exec has no
+ * effect; reads never block, so O_NONBLOCK is accepted and has no effect.
+ * Every file is read-only, so a call that would change one is refused. */
+#define LX_F_GETFD 1
+#define LX_F_SETFD 2
+#define LX_F_GETFL 3
+#define LX_F_SETFL 4
+
+static int fd_is_open(long fd)
+{
+	if (fd >= 0 && fd < FD_FIRST)
+		return 1;                      /* the standard streams */
+	return file_of(fd) != NULL;
+}
+
+long lx_fcntl(long fd, long cmd, long arg)
+{
+	(void)arg;
+	if (!fd_is_open(fd))
+		return -LX_EBADF;
+	switch (cmd) {
+	case LX_F_GETFD:
+	case LX_F_SETFD:
+	case LX_F_GETFL:                   /* every open file is O_RDONLY */
+	case LX_F_SETFL:
+		return 0;
+	default:
+		return -LX_EINVAL;
+	}
+}
+
+/* Advisory locks are not tracked: the volume is read-only, so there is no
+ * write to exclude.  The call succeeds for an open descriptor. */
+long lx_flock(long fd, long op)
+{
+	(void)op;
+	return fd_is_open(fd) ? 0 : -LX_EBADF;
+}
+
+long lx_ftruncate(long fd, long len)
+{
+	(void)len;
+	if (!fd_is_open(fd))
+		return -LX_EBADF;
+	return -LX_EINVAL;                 /* not open for writing */
+}
+
+long lx_fallocate(long fd, long mode, long off, long len)
+{
+	(void)mode; (void)off; (void)len;
+	if (!fd_is_open(fd))
+		return -LX_EBADF;
+	return -LX_EBADF;                  /* not open for writing */
+}
+
+/* Creating and removing names is refused: the volume is read-only. */
+long lx_mkdir(long upath, long mode)
+{
+	(void)upath; (void)mode;
+	return -LX_EROFS;
+}
+
+long lx_unlink(long upath)
+{
+	(void)upath;
+	return -LX_EROFS;
+}
+
+/* The volume has no symbolic links: a path that exists is not a link. */
+long lx_readlink(long dirfd, long upath, long buf, long size)
+{
+	uint64_t ino;
+	long rc;
+
+	(void)buf; (void)size;
+	rc = resolve(dirfd, upath, &ino);
+	if (rc < 0)
+		return rc;
+	return -LX_EINVAL;
+}
+
+/* The working directory is always the volume root: chdir is not provided. */
+long lx_getcwd(long uaddr, long size)
+{
+	static const char root[] = "/";
+
+	if (size < (long)sizeof(root))
+		return -LX_ERANGE;
+	if (ulx_user_copy_out((uint64_t)uaddr, root, sizeof(root)) < 0)
+		return -LX_EFAULT;
+	return (long)sizeof(root);
+}

@@ -107,3 +107,13 @@ long lx_mprotect(long addr, long len, long prot)
 	(void)addr; (void)len; (void)prot;
 	return 0;
 }
+
+/* Advice about paging is accepted and ignored: pages are never swapped, and
+ * the zeroed pages of an anonymous map are not reclaimed early. */
+long lx_madvise(long addr, long len, long advice)
+{
+	(void)len; (void)advice;
+	if (addr < 0 || ((uint64_t)addr & (LX_PAGE - 1)))
+		return -LX_EINVAL;
+	return 0;
+}

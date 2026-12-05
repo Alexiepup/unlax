@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * process.c - arch_prctl and uname.  The thread pointer is the process's
+ * process.c - arch_prctl, uname, prctl and prlimit64.  The thread pointer is the process's
  * FS base; the kernel keeps it per process and reloads it on every switch.
  */
 #include "linux.h"
@@ -46,6 +46,48 @@ long lx_uname(long uaddr)
 		memcpy(uts + i * UTS_FIELD, fields[i], n);
 	}
 	if (ulx_user_copy_out((uint64_t)uaddr, uts, sizeof(uts)) < 0)
+		return -LX_EFAULT;
+	return 0;
+}
+
+/* prctl: the options a program sets to name itself or to change process
+ * flags this mode does not have.  Naming is accepted and ignored. */
+#define PR_SET_DUMPABLE    4
+#define PR_SET_NAME       15
+#define PR_SET_NO_NEW_PRIVS 38
+
+long lx_prctl(long option)
+{
+	switch (option) {
+	case PR_SET_DUMPABLE:
+	case PR_SET_NAME:
+	case PR_SET_NO_NEW_PRIVS:
+		return 0;
+	default:
+		return -LX_EINVAL;
+	}
+}
+
+/* prlimit64: the limits are fixed.  A new limit is accepted and ignored; the
+ * old limit reports the fixed value.  Unlisted resources are unlimited. */
+#define RLIMIT_STACK   3
+#define RLIMIT_NOFILE  7
+#define RLIM_INFINITY  (~0ULL)
+
+struct lx_rlimit64 {
+	uint64_t cur;
+	uint64_t max;
+};
+
+long lx_prlimit64(long resource, long uold)
+{
+	struct lx_rlimit64 lim = { RLIM_INFINITY, RLIM_INFINITY };
+
+	if (resource == RLIMIT_STACK)
+		lim.cur = lim.max = 8ULL << 20;
+	else if (resource == RLIMIT_NOFILE)
+		lim.cur = lim.max = 131;       /* 3 standard streams + FD_MAX */
+	if (uold && ulx_user_copy_out((uint64_t)uold, &lim, sizeof(lim)) < 0)
 		return -LX_EFAULT;
 	return 0;
 }

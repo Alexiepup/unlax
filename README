@@ -4,8 +4,8 @@ A lax software distribution.
 
 "Unlax" means to relax or loosen up, which is what this project does.
 
-unlax aims to give a UNIX-like distribution that doesnt pretty itself for security, ISA compatability, or any of that shit. It prioritizes itself in "your system runs, it runs enough, we make it run".
+unlax aims to give a UNIX-like distribution that doesn't pride itself on security, ISA compatibility, or any of that shit. It prioritizes itself in "your system runs, it runs enough, we make it run".
 
 unlax builds off of different open source projects such as FreeBSD, Linux, and others.
 
-Want to be a contributor? Great, first pick the project that we use that suits you best, next contribute to unlax's code from that project. Next try contributing to our own code. Great, now submit a poll request on Github.
+Want to be a contributor? Great, first pick the project that we use that suits you best, next contribute to unlax's code from that project. Next try contributing to our own code. Great, now send your change to us as a patch.

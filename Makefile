@@ -41,8 +41,11 @@ DRIVER_OBJ := $(BUILD)/examples/kernel/cmos/cmos.c.o
 NVME_SRC := $(wildcard drivers/nvme/*.c)
 NVME_OBJ := $(BUILD)/drivers/nvme.o
 BLOCKCHECK_OBJ := $(BUILD)/examples/kernel/blockcheck/blockcheck.c.o
-# A raw disk image for the NVMe controller; `make check` reads and writes it.
-DISK := $(BUILD)/disk.img
+# Test disks for the NVMe controllers: a GPT disk and an MBR disk.
+# `make check` regenerates them, since the checks write into them.
+DISK  := $(BUILD)/disk.img
+DISK1 := $(BUILD)/mbr.img
+DISKS := $(DISK) $(DISK1)
 
 # userspace
 USER_LIB_OBJ := $(BUILD)/usr/lib/start.S.o $(BUILD)/usr/lib/ulx.c.o
@@ -53,7 +56,7 @@ PROG_SRC := init=examples/user/init/init.c uart=examples/user/uart/uart.c \
             probe=examples/user/probe/probe.c compat=examples/user/compat/compat.c
 
 .PHONY: all run check clean
-all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso $(DISK)
+all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso $(DISKS)
 
 # ---- kernel ----
 
@@ -93,9 +96,13 @@ $(NVME_OBJ): $(patsubst drivers/%.c,$(BUILD)/drivers/%.c.o,$(NVME_SRC))
 	@mkdir -p $(dir $@)
 	$(LD) -r -o $@ $^
 
-$(DISK):
+$(DISK): sys/tools/mkdisk.py
 	@mkdir -p $(dir $@)
-	dd if=/dev/zero of=$@ bs=1M count=16 status=none
+	$(PY) sys/tools/mkdisk.py gpt $@ 32768
+
+$(DISK1): sys/tools/mkdisk.py
+	@mkdir -p $(dir $@)
+	$(PY) sys/tools/mkdisk.py mbr $@ 32768
 
 # ---- bolts outside the kernel tree: compiled like kernel code, then linked ----
 
@@ -197,6 +204,8 @@ QEMU_ARGS := -m 128M -no-reboot -display none \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
              -drive file=$(DISK),format=raw,if=none,id=disk0 \
              -device nvme,serial=unlax0,drive=disk0 \
+             -drive file=$(DISK1),format=raw,if=none,id=disk1 \
+             -device nvme,serial=unlax1,drive=disk1 \
              -cdrom $(BUILD)/unlax.iso -boot d
 
 run: all
@@ -212,6 +221,7 @@ LUA_CHECK = $(if $(LUA_SRC),"started linux-lua (pid [0-9]*, compat linux)" \
 # reports as exit status 1.  Anything else is a failure.
 check: all
 	@set -e; rc=0; \
+	rm -f $(DISKS); $(MAKE) --no-print-directory $(DISKS); \
 	timeout 120 $(QEMU) $(QEMU_ARGS) -serial file:$(BUILD)/serial.log || rc=$$?; \
 	if [ $$rc -ne 1 ]; then cat $(BUILD)/serial.log; echo "check: QEMU exit $$rc"; exit 1; fi; \
 	fail=0; \
@@ -228,6 +238,12 @@ check: all
 	  "block: registered 'nvme0'" \
 	  "loaded driver 'blockcheck'" \
 	  "blockcheck: nvme0 round trip ok" \
+	  "part: nvme0p1 (GPT) starts at sector 2048, 1024 sectors, EFI System" \
+	  "part: nvme0p2 (GPT) starts at sector 16384, 4096 sectors, unlax data" \
+	  "part: nvme1p1 (MBR) starts at sector 2048" \
+	  "part: nvme1p5 (MBR) starts at sector 10240" \
+	  "part: nvme1p6 (MBR) starts at sector 14336" \
+	  "blockcheck: nvme1p6 round trip ok" \
 	  "\[bolt:hello\] called with 41" \
 	  "\[init\] bolt syscall returned 42" \
 	  "\[ticker\] tick 3" \
@@ -268,6 +284,8 @@ check: all
 	if [ $$fail -ne 0 ]; then cat $(BUILD)/serial.log; exit 1; fi; \
 	if ! grep -a -q "unlax blockcheck" $(DISK); then \
 	  echo "check: the marker did not reach $(DISK)"; exit 1; fi; \
+	if ! dd if=$(DISK1) bs=512 skip=14336 count=1 2>/dev/null | grep -a -q "unlax partition"; then \
+	  echo "check: the partition marker is not at sector 14336 of $(DISK1)"; exit 1; fi; \
 	echo "check: boot log OK"
 
 clean:

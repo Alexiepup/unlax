@@ -17,6 +17,8 @@
 #define FD_FIRST      3            /* 0, 1 and 2 are the standard streams */
 #define FD_MAX        128
 #define PATH_BYTES    4096
+#define DIR_SLOTS     8            /* open directories with a known path */
+#define DIR_PATH      128          /* longest path of one of them */
 #define O_ACCMODE     03
 #define O_CREAT       0100
 #define O_DIRECTORY   0200000
@@ -33,10 +35,15 @@ struct lx_file {
 	uint64_t off;                   /* byte offset, or the readdir cookie */
 	uint8_t  used;
 	uint8_t  is_dir;
+	uint8_t  dslot;                 /* directories: the slot of their path */
 };
 
+/* One page: the descriptors, then the paths of open directories.  A
+ * descriptor relative to a directory (openat, fstatat) is resolved against
+ * that path. */
 struct lx_fdtab {
 	struct lx_file f[FD_MAX];
+	char dirs[DIR_SLOTS][DIR_PATH];  /* "" when the slot is free */
 };
 _Static_assert(sizeof(struct lx_fdtab) <= LX_PAGE, "the fd table must fit a page");
 
@@ -116,29 +123,72 @@ static long copy_path(long uaddr, char *buf, size_t max)
 	return -LX_ENAMETOOLONG;
 }
 
-/* Resolve the path an *at call names, relative to the volume root. */
-static long resolve(long dirfd, long upath, uint64_t *ino)
-{
-	struct ulx_volume *v;
-	char *p = path_buf + 1;
-	long len;
-	int rc;
+/* The absolute path of the last name resolve() looked up. */
+static char resolved[PATH_BYTES + 1];
 
-	if (dirfd != LX_AT_FDCWD)
-		return -LX_EBADF;
-	len = copy_path(upath, p, PATH_BYTES - 1);
+/* The path of an open directory, or NULL if fd is not one. */
+static const char *dir_path_of(long fd)
+{
+	struct lx_file *f = file_of(fd);
+	struct lx_fdtab *t;
+
+	if (!f || !f->is_dir)
+		return NULL;
+	t = fdtab(0);
+	return t ? t->dirs[f->dslot] : NULL;
+}
+
+/* Resolve the path an *at call names into resolved[]: an absolute path as
+ * it is, a relative one against the root for AT_FDCWD, or a relative one
+ * against an open directory. */
+static long full_path(long dirfd, long upath)
+{
+	char name[PATH_BYTES];
+	const char *base = "/";
+	size_t bl, nl;
+	long len;
+
+	dirfd = (long)(int)dirfd;          /* a C int: the upper half is not set */
+	len = copy_path(upath, name, sizeof(name) - 1);
 	if (len < 0)
 		return len;
 	if (len == 0)
 		return -LX_ENOENT;
-	if (p[0] != '/')
-		p = path_buf;                  /* relative: prepend a slash */
-	if (p == path_buf)
-		path_buf[0] = '/';
+	if (name[0] == '/') {
+		if ((size_t)len + 1 > sizeof(resolved))
+			return -LX_ENAMETOOLONG;
+		memcpy(resolved, name, (size_t)len + 1);
+		return 0;
+	}
+	if (dirfd != LX_AT_FDCWD) {
+		base = dir_path_of(dirfd);
+		if (!base)
+			return file_of(dirfd) ? -LX_ENOTDIR : -LX_EBADF;
+	}
+	bl = strlen(base);
+	nl = (size_t)len;
+	if (bl + 1 + nl + 1 > sizeof(resolved))
+		return -LX_ENAMETOOLONG;
+	memcpy(resolved, base, bl);
+	if (bl == 0 || resolved[bl - 1] != '/')
+		resolved[bl++] = '/';
+	memcpy(resolved + bl, name, nl + 1);
+	return 0;
+}
+
+/* Resolve the path an *at call names to an inode of the volume. */
+static long resolve(long dirfd, long upath, uint64_t *ino)
+{
+	struct ulx_volume *v;
+	long rc;
+
+	rc = full_path(dirfd, upath);
+	if (rc)
+		return rc;
 	v = get_volume();
 	if (!v)
 		return -LX_ENODEV;
-	rc = ulx_volume_resolve(v, p, ino);
+	rc = ulx_volume_resolve(v, resolved, ino);
 	return rc ? lx_errno(rc) : 0;
 }
 
@@ -176,7 +226,7 @@ long lx_openat(long dirfd, long upath, long flags, long mode)
 	uint64_t ino, size;
 	uint32_t m;
 	long rc;
-	int is_dir, i;
+	int is_dir, i, slot;
 
 	(void)mode;
 	if ((flags & O_ACCMODE) != 0 || (flags & O_CREAT))
@@ -195,14 +245,29 @@ long lx_openat(long dirfd, long upath, long flags, long mode)
 	t = fdtab(1);
 	if (!t)
 		return -LX_ENOMEM;
+	slot = 0;
+	if (is_dir) {
+		/* keep the path, so names opened relative to this fd resolve */
+		while (slot < DIR_SLOTS && t->dirs[slot][0])
+			slot++;
+		if (slot == DIR_SLOTS)
+			return -LX_EMFILE;
+		if (strlen(resolved) >= DIR_PATH)
+			return -LX_ENAMETOOLONG;
+		memcpy(t->dirs[slot], resolved, strlen(resolved) + 1);
+	}
 	for (i = 0; i < FD_MAX && t->f[i].used; i++)
 		;
-	if (i == FD_MAX)
+	if (i == FD_MAX) {
+		if (is_dir)
+			t->dirs[slot][0] = '\0';
 		return -LX_EMFILE;
+	}
 	f = &t->f[i];
 	f->ino = ino;
 	f->off = 0;
 	f->is_dir = (uint8_t)is_dir;
+	f->dslot = (uint8_t)slot;
 	f->used = 1;
 	return i + FD_FIRST;
 }
@@ -216,6 +281,8 @@ long lx_close(long fd)
 	f = file_of(fd);
 	if (!f)
 		return -LX_EBADF;
+	if (f->is_dir)
+		fdtab(0)->dirs[f->dslot][0] = '\0';
 	f->used = 0;
 	return 0;
 }

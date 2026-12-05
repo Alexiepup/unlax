@@ -304,6 +304,10 @@ void syscall_bolt_unregister(int nr)
 long syscall_dispatch(unsigned nr, long a0, long a1, long a2,
 		      long a3, long a4, long a5)
 {
+	/* A process in a compatibility mode gets the mode's table, and the
+	 * core and bolt tables are not consulted for it at all. */
+	if (cur_proc->compat)
+		return cur_proc->compat->syscall((long)nr, a0, a1, a2, a3, a4, a5);
 	if (nr >= SYS_TABLE_SIZE || !sys_table[nr].fn)
 		return ULX_ENOSYS;
 	return sys_table[nr].fn(a0, a1, a2, a3, a4, a5);

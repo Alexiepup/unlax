@@ -38,7 +38,12 @@
 #define SVC_NAME_MAX        32
 
 /* Grant lists in boot manifests: name@io=3f8-3ff,60+irq=4+mem=fee00000-fee00fff
- * '+' separates fields, ',' separates ranges, '-' makes a range. */
+ * '+' separates fields, ',' separates ranges, '-' makes a range.
+ *
+ * A program may also name a compatibility mode a bolt declared:
+ *   name@compat=MODE        (combine with other fields: name@compat=demo+io=...)
+ * The mode replaces the system call table for that process, and may load
+ * its image itself.  Drivers cannot use a mode.  See <ulx/module.h>. */
 
 /* error values returned in %rax */
 #define ULX_EINVAL          (-1)

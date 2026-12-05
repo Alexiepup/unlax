@@ -303,6 +303,23 @@ static int apply_grants(struct proc *p, const char *spec)
 					break;
 				spec++;
 			}
+		} else if (strncmp(spec, "compat=", 7) == 0) {
+			const char *mname = spec + 7;
+			char mode[ULX_MODULE_NAME_MAX];
+			size_t n = 0;
+
+			while (mname[n] && mname[n] != '+')
+				n++;
+			if (!n || n >= sizeof(mode) || p->compat)
+				return -1;
+			memcpy(mode, mname, n);
+			mode[n] = '\0';
+			p->compat = compat_find(mname, n);
+			if (!p->compat) {
+				kwarn("%s: compat mode '%s' is not loaded\n", p->name, mode);
+				return -1;
+			}
+			spec = mname + n;
 		} else {
 			return -1;
 		}
@@ -315,11 +332,21 @@ static int apply_grants(struct proc *p, const char *spec)
 	return 0;
 }
 
+/* The image is built by the process's mode when it has one. */
+static int load_image(const struct proc *p, uint64_t cr3,
+		      const void *elf, size_t len, uint64_t *entry)
+{
+	if (p->compat && p->compat->load)
+		return p->compat->load(cr3, elf, len, entry);
+	return proc_load_elf(cr3, elf, len, entry);
+}
+
 int proc_create(const char *name, const void *elf, size_t len,
 		bool driver, const char *grants)
 {
 	struct proc *p = NULL;
-	uint64_t entry, kpa, cr3;
+	uint64_t entry = 0, kpa = 0, cr3;
+	int rc;
 
 	for (int i = 0; i < MAX_PROCS; i++) {
 		if (procs[i].state == PROC_UNUSED) {
@@ -330,39 +357,44 @@ int proc_create(const char *name, const void *elf, size_t len,
 	if (!p)
 		return ULX_ENOMEM;
 
-	cr3 = vm_new_address_space();
-	if (!cr3)
-		return ULX_ENOMEM;
-	if (proc_load_elf(cr3, elf, len, &entry) < 0) {
-		kwarn("%s: bad program image\n", name);
-		vm_destroy(cr3);
-		return ULX_EINVAL;
-	}
-	for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE;
-	     va < USER_STACK_TOP; va += PAGE_SIZE) {
-		if (vm_map_user_page(cr3, va, NULL) < 0) {
-			vm_destroy(cr3);
-			return ULX_ENOMEM;
-		}
-	}
-
-	kpa = pmm_alloc_contig(KSTACK_PAGES);
-	if (!kpa) {
-		vm_destroy(cr3);
-		return ULX_ENOMEM;
-	}
-
+	/* Grants come first: they choose the mode, and the mode builds the image. */
 	memset(p, 0, sizeof(*p));
 	p->pid = (int)(p - procs) + 1;
 	strncpy(p->name, name, sizeof(p->name) - 1);
 	memset(p->iomap, 0xff, sizeof(p->iomap));     /* no ports until granted */
 	if (apply_grants(p, grants) < 0) {
-		kwarn("%s: bad grant list '%s'\n", name, grants);
-		for (unsigned i = 0; i < KSTACK_PAGES; i++)
-			pmm_free(kpa + i * PAGE_SIZE);
-		vm_destroy(cr3);
+		kwarn("%s: bad grant list '%s'\n", name, grants ? grants : "");
 		memset(p, 0, sizeof(*p));
 		return ULX_EINVAL;
+	}
+	if (driver && p->compat) {
+		kwarn("%s: drivers cannot run in a compatibility mode\n", name);
+		memset(p, 0, sizeof(*p));
+		return ULX_EINVAL;
+	}
+
+	cr3 = vm_new_address_space();
+	if (!cr3) {
+		rc = ULX_ENOMEM;
+		goto fail_slot;
+	}
+	if (load_image(p, cr3, elf, len, &entry) < 0) {
+		kwarn("%s: bad program image\n", name);
+		rc = ULX_EINVAL;
+		goto fail_vm;
+	}
+	for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE;
+	     va < USER_STACK_TOP; va += PAGE_SIZE) {
+		if (vm_map_user_page(cr3, va, NULL) < 0) {
+			rc = ULX_ENOMEM;
+			goto fail_vm;
+		}
+	}
+
+	kpa = pmm_alloc_contig(KSTACK_PAGES);
+	if (!kpa) {
+		rc = ULX_ENOMEM;
+		goto fail_vm;
 	}
 
 	p->cr3 = cr3;
@@ -373,7 +405,17 @@ int proc_create(const char *name, const void *elf, size_t len,
 	build_initial_stack(p, entry);
 	p->state = PROC_RUNNABLE;
 
-	kinfo("started %s (pid %d%s)\n", p->name, p->pid,
-	      driver ? ", driver" : "");
+	if (p->compat)
+		kinfo("started %s (pid %d, compat %s)\n", p->name, p->pid,
+		      p->compat->name);
+	else
+		kinfo("started %s (pid %d%s)\n", p->name, p->pid,
+		      driver ? ", driver" : "");
 	return p->pid;
+
+fail_vm:
+	vm_destroy(cr3);
+fail_slot:
+	memset(p, 0, sizeof(*p));
+	return rc;
 }

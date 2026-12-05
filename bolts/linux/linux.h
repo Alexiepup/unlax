@@ -42,6 +42,7 @@
  * that pointer when it is created, so all threads reach the same block.
  * lx_mm() makes the block on first use; it is NULL only if no memory is left. */
 #define ST_MM 0
+#define ST_PSTATE 2                 /* the process's credentials and limits (sys_proc.c) */
 struct lx_fdtab;                    /* vfs.c: the open-file table */
 struct lx_mm {
 	uint64_t brk;                   /* the program break */

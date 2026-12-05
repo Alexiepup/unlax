@@ -29,8 +29,6 @@
 #define LX_E2BIG 7
 #endif
 
-#define ST_PSTATE 2
-
 #define NGROUPS_MAX 32
 #define RLIM_N      16
 #define RLIM_INF    (~0ULL)

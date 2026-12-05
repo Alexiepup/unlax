@@ -170,6 +170,11 @@ struct ulx_compat {
 	 * result, or a negative error. */
 	long (*syscall)(long nr, long a0, long a1, long a2,
 			long a3, long a4, long a5);
+	/* Called by fork with the parent's and the child's state words (four
+	 * words each; the child's start zeroed).  The mode copies into child what
+	 * the child should inherit.  On a negative return the mode frees what it
+	 * allocated and leaves child unchanged.  NULL: the child inherits nothing. */
+	int (*fork)(const uint64_t *parent, uint64_t *child);
 };
 
 int ulx_compat_register(const struct ulx_compat *mode);
@@ -218,6 +223,7 @@ __noreturn void ulx_proc_exit(int status);
  * its condition before calling, and no other process runs in between.
  * ulx_ticks counts timer ticks (100 per second) since boot. */
 int      ulx_proc_clone(uint64_t child_sp, uint64_t tls);
+int      ulx_proc_fork(void);     /* a child process, pid to the parent; see proc.c */
 void     ulx_proc_end_sharers(int status);
 int      ulx_proc_wait(uint64_t va, uint64_t deadline);
 int      ulx_proc_wake(uint64_t va, int max);

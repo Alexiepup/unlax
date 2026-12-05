@@ -56,6 +56,22 @@ static bool cr3_shared(const struct proc *z)
 	return false;
 }
 
+static void free_kstack(uint64_t kpa)
+{
+	for (unsigned i = 0; i < KSTACK_PAGES; i++)
+		pmm_free(kpa + i * PAGE_SIZE);
+}
+
+/* The first process slot that is not in use, or NULL. */
+static struct proc *free_slot(void)
+{
+	for (int i = 0; i < MAX_PROCS; i++) {
+		if (procs[i].state == PROC_UNUSED)
+			return &procs[i];
+	}
+	return NULL;
+}
+
 static void reap(struct proc *z)
 {
 	char name[32];
@@ -70,8 +86,7 @@ static void reap(struct proc *z)
 			vm_switch(vm_kernel_pml4());   /* never free the table we run on */
 		vm_destroy(z->cr3);
 	}
-	for (unsigned i = 0; i < KSTACK_PAGES; i++)
-		pmm_free(z->kstack_pa + i * PAGE_SIZE);
+	free_kstack(z->kstack_pa);
 	memset(z, 0, sizeof(*z));
 	kinfo("reaped %s, %lu KiB free\n", name,
 	      (unsigned long)(pmm_free_pages() * PAGE_SIZE / 1024));
@@ -197,23 +212,35 @@ int proc_wake_key(uint64_t va, int max)
  * capabilities and continues the caller's current system call.  Its
  * registers are the caller's, except that rax is 0 (the return value of
  * clone for the child), rsp is child_sp and the FS base is tls. */
+/* Lay out a new process's kernel stack so that it resumes through
+ * intr_return with a copy of the system call's trap frame, rax 0.  Returns
+ * the copy, so the caller can set rsp and anything else. */
+static struct trap_frame *resume_from(struct proc *c, const struct trap_frame *parent)
+{
+	struct trap_frame *tf = (struct trap_frame *)(c->kstack_top - sizeof(*tf));
+	uint64_t *ret;
+
+	*tf = *parent;
+	tf->rax = 0;
+	ret = (uint64_t *)tf - 1;
+	ret[0] = (uint64_t)(uintptr_t)intr_return;
+	memset(ret - 6, 0, 6 * sizeof(uint64_t));
+	c->ksp = (uint64_t)(uintptr_t)(ret - 6);
+	return tf;
+}
+
 int proc_clone_thread(uint64_t child_sp, uint64_t tls)
 {
 	struct trap_frame *parent = trap_syscall_frame();
-	struct proc *c = NULL;
+	struct proc *c;
 	struct trap_frame *tf;
-	uint64_t *ret, kpa;
+	uint64_t kpa;
 
 	if (!parent || !cur_proc)
 		return ULX_ENOSYS;
 	if (child_sp >= USER_LIMIT || tls >= USER_LIMIT)
 		return ULX_EINVAL;
-	for (int i = 0; i < MAX_PROCS; i++) {
-		if (procs[i].state == PROC_UNUSED) {
-			c = &procs[i];
-			break;
-		}
-	}
+	c = free_slot();
 	if (!c)
 		return ULX_ENOMEM;
 	kpa = pmm_alloc_contig(KSTACK_PAGES);
@@ -225,6 +252,7 @@ int proc_clone_thread(uint64_t child_sp, uint64_t tls)
 	fpu_save(cur_proc->fpu);
 	*c = *cur_proc;                       /* capabilities, mode, state, FPU */
 	c->pid = (int)(c - procs) + 1;
+	c->ppid = 0;                          /* a thread is not a child */
 	c->state = PROC_RUNNABLE;
 	c->why = BLOCK_NONE;
 	c->exit_status = 0;
@@ -233,15 +261,58 @@ int proc_clone_thread(uint64_t child_sp, uint64_t tls)
 	c->kstack_top = (uint64_t)(uintptr_t)PHYS_TO_VIRT(kpa) + KSTACK_PAGES * PAGE_SIZE;
 	c->fs_base = tls;
 
-	tf = (struct trap_frame *)(c->kstack_top - sizeof(*tf));
-	*tf = *parent;
-	tf->rax = 0;
+	tf = resume_from(c, parent);
 	tf->rsp = child_sp;
-	ret = (uint64_t *)tf - 1;
-	ret[0] = (uint64_t)(uintptr_t)intr_return;
-	memset(ret - 6, 0, 6 * sizeof(uint64_t));
-	c->ksp = (uint64_t)(uintptr_t)(ret - 6);
 	return c->pid;
+}
+
+/* fork: the child gets a copy of the caller's address space, its mode's
+ * copy of the mode state (see the mode's fork hook), and the same
+ * capabilities.  It resumes at the same instruction with rax 0.  Returns the
+ * child's pid, or a negative error; on error nothing is changed. */
+int ulx_proc_fork(void)
+{
+	struct trap_frame *parent = trap_syscall_frame();
+	struct proc *c;
+	uint64_t kpa = 0, cr3 = 0;
+
+	if (!parent || !cur_proc)
+		return ULX_ENOSYS;
+	c = free_slot();
+	if (!c)
+		return ULX_ENOMEM;
+	kpa = pmm_alloc_contig(KSTACK_PAGES);
+	cr3 = vm_new_address_space();
+	if (!kpa || !cr3 || vm_copy_user(cr3, cur_proc->cr3) < 0)
+		goto fail;
+
+	/* As in proc_clone_thread, the FPU registers are the caller's. */
+	fpu_save(cur_proc->fpu);
+	*c = *cur_proc;
+	memset(c->cstate, 0, sizeof(c->cstate));    /* the mode decides what is inherited */
+	if (c->compat && c->compat->fork &&
+	    c->compat->fork(cur_proc->cstate, c->cstate) < 0)
+		goto fail;
+
+	c->pid = (int)(c - procs) + 1;
+	c->ppid = cur_proc->pid;
+	c->state = PROC_RUNNABLE;
+	c->why = BLOCK_NONE;
+	c->exit_status = 0;
+	c->q_head = c->q_count = 0;
+	c->cr3 = cr3;
+	c->kstack_pa = kpa;
+	c->kstack_top = (uint64_t)(uintptr_t)PHYS_TO_VIRT(kpa) + KSTACK_PAGES * PAGE_SIZE;
+	resume_from(c, parent);
+	return c->pid;
+
+fail:
+	if (cr3)
+		vm_destroy(cr3);
+	if (kpa)
+		free_kstack(kpa);
+	memset(c, 0, sizeof(*c));
+	return ULX_ENOMEM;
 }
 
 /* exit_group: every other process in the caller's address space becomes a

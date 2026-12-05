@@ -83,6 +83,7 @@ KSYM(ulx_map_user_data);
 KSYM(ulx_console_write);
 KSYM(ulx_proc_exit);
 KSYM(ulx_proc_clone);
+KSYM(ulx_proc_fork);
 KSYM(ulx_proc_end_sharers);
 KSYM(ulx_proc_wait);
 KSYM(ulx_proc_wake);

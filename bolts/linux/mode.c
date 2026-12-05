@@ -445,10 +445,61 @@ static long linux_syscall(long nr, long a0, long a1, long a2,
 	}
 }
 
+/* A copy of one of the mode's blocks, one page long. */
+static void *copy_page(const void *src)
+{
+	void *d = ulx_alloc_pages(1);
+
+	if (d)
+		memcpy(d, src, LX_PAGE);
+	return d;
+}
+
+/* fork: the child gets copies of the blocks it inherits.  Those are the
+ * credentials and limits (the pstate page) and the brk, mmap and descriptor
+ * state (the mm block and its fd page).  The thread group is not inherited:
+ * the kernel zeroed the child's state, so the child makes its own group.  A
+ * block the parent has not made yet stays unmade in the child. */
+static int linux_fork(const uint64_t *parent, uint64_t *child)
+{
+	const struct lx_mm *pm = (const void *)(uintptr_t)parent[ST_MM];
+	struct lx_mm *cm = NULL;
+	void *ps = NULL, *fds = NULL;
+
+	if (parent[ST_PSTATE]) {
+		ps = copy_page((const void *)(uintptr_t)parent[ST_PSTATE]);
+		if (!ps)
+			return -1;
+	}
+	if (pm) {
+		cm = copy_page(pm);
+		if (cm && pm->fds)
+			fds = copy_page(pm->fds);
+		if (!cm || (pm->fds && !fds))
+			goto fail;
+		cm->fds = fds;
+	}
+	if (ps)
+		child[ST_PSTATE] = (uint64_t)(uintptr_t)ps;
+	if (cm)
+		child[ST_MM] = (uint64_t)(uintptr_t)cm;
+	return 0;
+
+fail:
+	if (ps)
+		ulx_free_pages(ps, 1);
+	if (cm)
+		ulx_free_pages(cm, 1);
+	if (fds)
+		ulx_free_pages(fds, 1);
+	return -1;
+}
+
 static const struct ulx_compat linux_mode = {
 	.name    = "linux",
 	.load    = lx_load,
 	.syscall = linux_syscall,
+	.fork    = linux_fork,
 };
 
 static int linux_init(void)

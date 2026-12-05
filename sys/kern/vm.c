@@ -180,6 +180,54 @@ void vm_destroy(uint64_t pml4_pa)
 	pmm_free(pml4_pa);
 }
 
+/* Map a fresh frame at va in dst, holding a copy of the leaf's page. */
+static int copy_leaf(uint64_t dst, uint64_t va, uint64_t leaf)
+{
+	uint64_t pa = pmm_alloc();
+
+	if (!pa)
+		return -1;
+	memcpy(PHYS_TO_VIRT(pa), PHYS_TO_VIRT(leaf & PTE_ADDR), PAGE_SIZE);
+	if (vm_map(dst, va, pa, leaf & 0xfff) < 0) {
+		pmm_free(pa);
+		return -1;
+	}
+	return 0;
+}
+
+/* Copy the first `count` entries of the table at pa.  shift is where this
+ * table's index sits in a virtual address: 39 for the PML4, 12 for a PT. */
+static int copy_table(uint64_t dst, uint64_t pa, uint64_t va,
+		      unsigned shift, unsigned count)
+{
+	const uint64_t *t = table(pa);
+
+	for (unsigned i = 0; i < count; i++) {
+		uint64_t e = t[i];
+		uint64_t v = va | ((uint64_t)i << shift);
+
+		if (!(e & PTE_P))
+			continue;
+		if (shift == 12) {
+			if ((e & PTE_DEV) || copy_leaf(dst, v, e) < 0)
+				return -1;
+		} else if ((e & PTE_PS) ||
+			   copy_table(dst, e & PTE_ADDR, v, shift - 9, 512) < 0) {
+			return -1;
+		}
+	}
+	return 0;
+}
+
+/* Give dst its own copy of every user page of src, at the same addresses
+ * with the same flags.  Device mappings cannot be copied, and -1 is also
+ * returned when memory runs out; dst is then partly filled, and the caller
+ * destroys it. */
+int vm_copy_user(uint64_t dst_pml4, uint64_t src_pml4)
+{
+	return copy_table(dst_pml4, src_pml4, 0, 39, 256);
+}
+
 /* ---- kernel module window ---- */
 
 static uint64_t module_next = MODULE_BASE;

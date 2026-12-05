@@ -43,6 +43,7 @@ uint64_t vm_unmap(uint64_t pml4, uint64_t virt);       /* returns old phys, 0 if
 uint64_t vm_translate(uint64_t pml4, uint64_t virt);   /* 0 if unmapped */
 uint64_t vm_new_address_space(void);
 void     vm_destroy(uint64_t pml4);                    /* frees all user memory in it */
+int      vm_copy_user(uint64_t dst, uint64_t src);     /* copies every user page, see vm.c */
 void     vm_switch(uint64_t pml4);
 int      vm_map_user_page(uint64_t pml4, uint64_t virt, uint64_t *out_pa);
 void    *vm_alloc_module_pages(size_t npages);
@@ -113,6 +114,7 @@ struct mem_grant {
 
 struct proc {
 	int                pid;
+	int                ppid;        /* the process that forked this one; 0 if none */
 	char               name[32];
 	enum proc_state    state;
 	enum block_reason  why;

@@ -94,6 +94,7 @@ int  ulx_user_copy_out(uint64_t uaddr, const void *src, size_t len);
 int  ulx_proc_load_elf(uint64_t cr3, const void *image, size_t len, uint64_t *entry);
 int  ulx_map_user_data(uint64_t cr3, uint64_t va, const void *src, size_t len);
 void ulx_console_write(const void *buf, size_t len);
+int  ulx_current_pid(void);
 __noreturn void ulx_proc_exit(int status);
 
 #endif /* ULX_MODULE_H */

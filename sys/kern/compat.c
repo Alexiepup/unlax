@@ -129,6 +129,11 @@ void ulx_console_write(const void *buf, size_t len)
 		console_putc(s[i]);
 }
 
+int ulx_current_pid(void)
+{
+	return cur_proc->pid;
+}
+
 __noreturn void ulx_proc_exit(int status)
 {
 	proc_exit(status);

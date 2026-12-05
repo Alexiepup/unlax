@@ -48,11 +48,12 @@ Everything else is either a bolt or a userspace program.
                                 context switch), gdt, idt, pic/PIT, serial, pci
       kern/                     main, proc/sched, trap, irq, ipc, syscall, vm, pmm,
                                 elf (user programs), module (bolts/drivers), initrd,
-                                block (block device registry), ksyms (exported
-                                symbols for modules)
+                                block (block device registry), part (GPT and MBR
+                                partitions), ksyms (exported symbols for modules)
       lib/                      freestanding string functions
       grub/grub.cfg             boot menu (Multiboot 2)
       tools/mkinitrd.py        packs the boot archive
+      tools/mkdisk.py          writes test disks with a GPT or an MBR
     usr/
       lib/                      userspace runtime: syscall wrappers, _start, linker script
     bolts/
@@ -122,9 +123,26 @@ transfer goes through a 128 KiB physically contiguous bounce buffer. It
 uses one admin queue and one I/O queue of up to 64 entries, and supports
 512-byte to 4 KiB sectors.
 
-`make check` runs QEMU with a 16 MiB NVMe disk at `build/disk.img`. The
-`blockcheck` example writes a pattern across a command boundary, reads it
-back, and checks that a request past the end is refused.
+### Partitions
+
+Every registered disk is scanned for a partition table. A valid GPT wins: its
+header is at LBA 1 and is checked with its CRC, and so is the entries array.
+If the primary header is damaged, the backup at the last sector is used. With
+no GPT, the MBR at LBA 0 is read, including extended partitions and their
+chain of logical partitions (numbered from 5). A protective MBR on its own
+yields no partitions.
+
+Each partition is registered as a block device named `<disk>p<number>`, such
+as `nvme0p1` or `nvme1p6`. It takes the disk's owner, and its requests are
+checked against the partition's own size before they are forwarded with an
+offset added. Empty entries and anything outside the usable area are skipped.
+
+`make check` regenerates two 16 MiB NVMe disks with `tools/mkdisk.py`:
+`build/disk.img` has a GPT with two partitions, and `build/mbr.img` has an
+MBR with a primary partition and a logical pair in an extended partition.
+The `blockcheck` example writes a pattern across a command boundary on the
+whole of `nvme0`, and a marker at the start of `nvme1p6`. The host checks
+that the marker is at sector 14336 of the image.
 
 ## Compatibility modes
 

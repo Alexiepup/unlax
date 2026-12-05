@@ -88,6 +88,7 @@ KSYM(ulx_proc_exec);
 KSYM(ulx_proc_end_sharers);
 KSYM(ulx_proc_wait);
 KSYM(ulx_proc_wake);
+KSYM(ulx_proc_wait_child);
 KSYM(ulx_proc_yield);
 KSYM(ulx_ticks);
 KSYM(ulx_current_pid);

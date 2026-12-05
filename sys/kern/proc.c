@@ -98,13 +98,15 @@ static void reap(struct proc *z)
 	      (unsigned long)(pmm_free_pages() * PAGE_SIZE / 1024));
 }
 
-/* Free every zombie except the one we are running on, if any. */
+/* Free every zombie that nobody will wait for, except the one we are
+ * running on.  A zombie with a parent stays until the parent waits for it
+ * (proc_wait_child); a zombie without one is reaped here. */
 static void reap_zombies(void)
 {
 	for (int i = 0; i < MAX_PROCS; i++) {
 		struct proc *z = &procs[i];
 
-		if (z->state == PROC_ZOMBIE && z != cur_proc)
+		if (z->state == PROC_ZOMBIE && z != cur_proc && z->ppid == 0)
 			reap(z);
 	}
 }
@@ -196,6 +198,35 @@ int proc_wait(uint64_t va, uint64_t deadline)
 	cur_proc->wait_deadline = 0;
 	cur_proc->wait_expired = false;
 	return woken;
+}
+
+/* wait for a child of the caller.  pid > 0 names one child; -1 is any.  An
+ * exited child gives its pid and exit status (in *status) and is reaped, unless
+ * peek is set, when it stays for the next wait.  Returns the pid; 0 if the
+ * matching children are all still running; ULX_ENOENT if there is no matching
+ * child.  The caller sleeps on ULX_WAIT_CHILDREN between calls. */
+int ulx_proc_wait_child(int pid, int *status, int peek)
+{
+	bool any = false;
+
+	for (int i = 0; i < MAX_PROCS; i++) {
+		struct proc *c = &procs[i];
+
+		if (c->state == PROC_UNUSED || c->ppid != cur_proc->pid)
+			continue;
+		if (pid > 0 && c->pid != pid)
+			continue;
+		any = true;
+		if (c->state == PROC_ZOMBIE) {
+			int cpid = c->pid;
+
+			*status = c->exit_status;
+			if (!peek)
+				reap(c);
+			return cpid;
+		}
+	}
+	return any ? 0 : ULX_ENOENT;
 }
 
 int proc_wake_key(uint64_t va, int max)
@@ -321,6 +352,32 @@ fail:
 	return ULX_ENOMEM;
 }
 
+/* If the parent of c is blocked waiting for its children, wake it.  This
+ * is done here, not by proc_wake_key(), which matches only processes in one
+ * address space and so cannot reach a parent from its child. */
+static void wake_parent(const struct proc *c)
+{
+	struct proc *p = proc_by_pid(c->ppid);
+
+	if (p && p->state == PROC_BLOCKED && p->why == BLOCK_WAIT &&
+	    p->wait_va == ULX_WAIT_CHILDREN)
+		p->state = PROC_RUNNABLE;
+}
+
+/* A process that ends becomes a zombie holding its status until its parent
+ * waits for it.  Its own children are orphaned: nobody can wait for them now,
+ * so they are reaped as soon as they end. */
+static void become_zombie(struct proc *p, int status)
+{
+	p->exit_status = status;
+	p->state = PROC_ZOMBIE;
+	for (int i = 0; i < MAX_PROCS; i++) {
+		if (procs[i].ppid == p->pid)
+			procs[i].ppid = 0;
+	}
+	wake_parent(p);
+}
+
 /* exit_group: every other process in the caller's address space becomes a
  * zombie, so it is never scheduled again.  The caller then exits normally. */
 void proc_end_sharers(int status)
@@ -330,10 +387,8 @@ void proc_end_sharers(int status)
 
 		if (p == cur_proc || p->state == PROC_UNUSED || p->state == PROC_ZOMBIE)
 			continue;
-		if (p->cr3 == cur_proc->cr3) {
-			p->exit_status = status;
-			p->state = PROC_ZOMBIE;
-		}
+		if (p->cr3 == cur_proc->cr3)
+			become_zombie(p, status);
 	}
 }
 
@@ -389,8 +444,7 @@ void proc_block(enum block_reason why)
 
 __noreturn void proc_exit(int status)
 {
-	cur_proc->exit_status = status;
-	cur_proc->state = PROC_ZOMBIE;
+	become_zombie(cur_proc, status);
 	kinfo("%s (pid %d) exited with status %d\n",
 	      cur_proc->name, cur_proc->pid, status);
 

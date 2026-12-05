@@ -125,8 +125,132 @@ REFUSE(vfork, LX_ENOSYS)
 REFUSE(execve, LX_ENOSYS)
 REFUSE(execveat, LX_ENOSYS)
 REFUSE(getppid, LX_ENOSYS)
-REFUSE(wait4, LX_ECHILD)
-REFUSE(waitid, LX_ECHILD)
+
+/* ---- waiting for children ---- */
+
+#define WNOHANG      0x1
+#define WUNTRACED    0x2        /* no child stops, so none matches */
+#define WEXITED      0x4
+#define WCONTINUED   0x8        /* no child continues, so none matches */
+#define WNOWAIT      0x01000000
+#define __WALL       0x40000000
+#define __WCLONE     0x80000000
+#define P_ALL        0
+#define P_PID        1
+#define SIGCHLD_NUM  17
+#define CLD_EXITED   1
+#define RUSAGE_BYTES 144        /* struct rusage: no CPU time is accounted */
+
+/* siginfo_t as waitid fills it for SIGCHLD: 128 bytes on x86_64. */
+struct lx_siginfo {
+	int32_t signo, errno_, code, pad;
+	int32_t pid;                /* the union starts at 16 */
+	uint32_t uid;
+	int32_t status;
+	uint8_t rest[128 - 28];
+};
+_Static_assert(sizeof(struct lx_siginfo) == 128, "siginfo_t is 128 bytes");
+
+/* Can len bytes at the caller's uaddr be written?  Checked before a wait
+ * reaps a child, so a bad pointer does not lose the child's status. */
+static bool user_writable(uint64_t uaddr, size_t len)
+{
+	uint8_t buf[RUSAGE_BYTES];
+
+	return len <= sizeof buf && ulx_user_copy_in(buf, uaddr, len) == 0 &&
+	       ulx_user_copy_out(uaddr, buf, len) == 0;
+}
+
+static int clear_rusage(uint64_t uaddr)
+{
+	uint8_t zero[RUSAGE_BYTES] = { 0 };
+
+	return ulx_user_copy_out(uaddr, zero, sizeof zero);
+}
+
+/* Wait for a child (pid -1 is any).  Returns its pid; 0 when nohang is set
+ * and none has exited; or -errno.  Sleeps until a child exits otherwise. */
+static long wait_child(int pid, int *status, int peek, bool nohang)
+{
+	for (;;) {
+		int rc = ulx_proc_wait_child(pid, status, peek);
+
+		if (rc != 0)
+			return rc > 0 ? rc : -LX_ECHILD;
+		if (nohang)
+			return 0;
+		ulx_proc_wait(ULX_WAIT_CHILDREN, 0);   /* woken by a child's exit */
+	}
+}
+
+SYS(wait4)
+{
+	long pid = a0;
+	uint64_t ustatus = (uint64_t)a1;
+	long options = a2;
+	uint64_t urusage = (uint64_t)a3;
+	int status = 0;
+	long rc;
+
+	if (options & ~(WNOHANG | WUNTRACED | WCONTINUED | __WALL | __WCLONE))
+		return -LX_EINVAL;
+	/* Process groups are not tracked for children, so only a pid or any. */
+	if (pid == 0 || pid < -1 || pid > 0x7fffffffL)
+		return -LX_EINVAL;
+	if ((ustatus && !user_writable(ustatus, sizeof(uint32_t))) ||
+	    (urusage && !user_writable(urusage, RUSAGE_BYTES)))
+		return -LX_EFAULT;
+	rc = wait_child((int)pid, &status, 0, options & WNOHANG);
+	if (rc > 0 && ustatus &&
+	    put_u32(ustatus, (uint32_t)((status & 0xff) << 8)) < 0)   /* wait's encoding */
+		return -LX_EFAULT;
+	if (rc > 0 && urusage && clear_rusage(urusage) < 0)
+		return -LX_EFAULT;
+	return rc;
+}
+
+SYS(waitid)
+{
+	long idtype = a0;
+	long id = a1;
+	uint64_t uinfo = (uint64_t)a2;
+	long options = a3;
+	uint64_t urusage = (uint64_t)a4;
+	struct lx_siginfo si;
+	int status = 0;
+	long rc;
+	int pid;
+
+	if (options & ~(WNOHANG | WUNTRACED | WEXITED | WCONTINUED | WNOWAIT | __WALL | __WCLONE))
+		return -LX_EINVAL;
+	if (!(options & WEXITED))            /* only exits are ever reported */
+		return -LX_EINVAL;
+	if (idtype == P_ALL)
+		pid = -1;
+	else if (idtype == P_PID && id > 0 && id <= 0x7fffffffL)
+		pid = (int)id;
+	else                                  /* process groups and pidfds */
+		return -LX_EINVAL;
+	if ((uinfo && !user_writable(uinfo, sizeof si)) ||
+	    (urusage && !user_writable(urusage, RUSAGE_BYTES)))
+		return -LX_EFAULT;
+	rc = wait_child(pid, &status, (options & WNOWAIT) != 0, options & WNOHANG);
+	if (rc < 0)
+		return rc;
+
+	memset(&si, 0, sizeof si);          /* all zero when nothing has exited */
+	if (rc > 0) {
+		si.signo = SIGCHLD_NUM;
+		si.code = CLD_EXITED;
+		si.pid = (int32_t)rc;
+		si.status = status;
+	}
+	if (uinfo && ulx_user_copy_out(uinfo, &si, sizeof si) < 0)
+		return -LX_EFAULT;
+	if (urusage && clear_rusage(urusage) < 0)
+		return -LX_EFAULT;
+	return 0;
+}
 
 static long pgid_of(void)
 {

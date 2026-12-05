@@ -239,6 +239,11 @@ int      ulx_proc_exec(const void *image, size_t len,
 		       const struct ulx_exec_args *args);   /* 0 or negative; see proc.c */
 void     ulx_proc_end_sharers(int status);
 int      ulx_proc_wait(uint64_t va, uint64_t deadline);
+/* The key a parent waits on for its children: ulx_proc_wait(ULX_WAIT_CHILDREN, 0)
+ * returns when one of them exits.  ulx_proc_wait_child(pid, &status, peek)
+ * looks for an exited child of the caller (see proc.c). */
+#define ULX_WAIT_CHILDREN ((uint64_t)-1)
+int      ulx_proc_wait_child(int pid, int *status, int peek);
 int      ulx_proc_wake(uint64_t va, int max);
 void     ulx_proc_yield(void);
 uint64_t ulx_ticks(void);

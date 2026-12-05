@@ -1,6 +1,6 @@
 # LaxFS: A UNIX Filesystem Designed Around NVMe
 
-Status: draft 1 (design only, no code yet)
+Status: draft 1. Phase 0 is implemented, and a read-only version 0 of the Phase 1 read path works, with its differences from this design listed in `include/laxfs/fs.h`. Writes, the journal and recovery are not built yet. See `README.md`.
 Scope: an on-disk format, the in-memory architecture, the I/O engine, the POSIX semantics, and the plan to build it.
 
 ---

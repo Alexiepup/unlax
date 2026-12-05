@@ -15,6 +15,7 @@
 #include "linux.h"
 
 #define NR_read           0
+#define NR_pread64        17
 #define NR_write          1
 #define NR_open           2
 #define NR_close          3
@@ -77,6 +78,7 @@ static long linux_syscall(long nr, long a0, long a1, long a2,
 {
 	switch (nr) {
 	case NR_read:           return lx_read(a0, a1, a2);
+	case NR_pread64:        return lx_vfs_pread(a0, a1, a2, a3);
 	case NR_write:          return lx_write(a0, a1, a2);
 	case NR_open:           return lx_openat(LX_AT_FDCWD, a0, a1, a2);
 	case NR_openat:         return lx_openat(a0, a1, a2, a3);

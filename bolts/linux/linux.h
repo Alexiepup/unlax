@@ -58,6 +58,7 @@ long lx_ioctl(long fd, long req, long arg);
 long lx_openat(long dirfd, long path, long flags, long mode);
 long lx_close(long fd);
 long lx_vfs_read(long fd, long uaddr, long count);
+long lx_vfs_pread(long fd, long uaddr, long count, long pos);
 long lx_lseek(long fd, long off, long whence);
 long lx_getdents64(long fd, long uaddr, long count);
 long lx_fstat(long fd, long uaddr);

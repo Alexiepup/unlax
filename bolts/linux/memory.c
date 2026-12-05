@@ -52,14 +52,18 @@ long lx_mmap(long addr, long len, long prot, long flags, long fd, long off)
 {
 	struct lx_mm *m = lx_mm();
 	uint64_t va, size;
+	int anon = (flags & MAP_ANONYMOUS) != 0;
+	long rc;
 
-	(void)prot; (void)fd; (void)off;
+	(void)prot;
 	if (!m)
 		return -LX_ENOMEM;
 	state_init(m);
-	if (!(flags & MAP_ANONYMOUS))
-		return -LX_ENODEV;     /* no files to map */
 	if (len <= 0 || (uint64_t)len > MMAP_MAX)
+		return -LX_EINVAL;
+	/* A file mapping is private: its pages are a copy of the file, read
+	 * from the volume at once, and page-aligned in the file. */
+	if (!anon && (fd < 0 || off < 0 || (off & (LX_PAGE - 1))))
 		return -LX_EINVAL;
 	size = ALIGN_UP((uint64_t)len, LX_PAGE);
 
@@ -77,6 +81,15 @@ long lx_mmap(long addr, long len, long prot, long flags, long fd, long off)
 	}
 	if (ulx_user_map_zero(va, size) < 0)
 		return -LX_ENOMEM;
+	if (anon)
+		return (long)va;
+
+	/* Bytes past the end of the file stay zero. */
+	rc = lx_vfs_pread(fd, (long)va, (long)len, off);
+	if (rc < 0) {
+		ulx_user_unmap(va, size);
+		return rc;
+	}
 	return (long)va;
 }
 

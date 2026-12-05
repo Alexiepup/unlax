@@ -54,6 +54,10 @@ _Static_assert(sizeof(struct lx_stat) == 144, "struct stat is 144 bytes on x86_6
 
 /* The kernel runs one thing at a time, so one path buffer serves every call. */
 static char path_buf[PATH_BYTES + 1];
+
+/* Bytes moved between the volume and a process.  The kernel runs one call
+ * at a time, so one buffer serves them all. */
+static uint8_t io_chunk[16384];
 static struct ulx_volume *volume;
 
 static struct ulx_volume *get_volume(void)
@@ -217,15 +221,14 @@ long lx_close(long fd)
 	return 0;
 }
 
-long lx_vfs_read(long fd, long uaddr, long count)
+/* Copy up to count bytes of an open file, from *off, into the calling
+ * process at uaddr, advancing *off.  Returns the bytes copied, or an error
+ * if none were. */
+static long copy_out_of(struct lx_file *f, uint64_t *off, uint64_t uaddr, long count)
 {
-	struct lx_file *f = file_of(fd);
 	struct ulx_volume *v;
-	uint8_t chunk[1024];
 	long done = 0;
 
-	if (!f)
-		return -LX_EBADF;
 	if (f->is_dir)
 		return -LX_EISDIR;
 	if (count < 0)
@@ -234,21 +237,44 @@ long lx_vfs_read(long fd, long uaddr, long count)
 	if (!v)
 		return -LX_ENODEV;
 	while (done < count) {
-		size_t want = (size_t)(count - done) < sizeof(chunk)
-			      ? (size_t)(count - done) : sizeof(chunk);
+		size_t want = (size_t)(count - done) < sizeof(io_chunk)
+			      ? (size_t)(count - done) : sizeof(io_chunk);
 		size_t got = 0;
-		int rc = ulx_volume_read(v, f->ino, f->off, chunk, want, &got);
+		int rc = ulx_volume_read(v, f->ino, *off, io_chunk, want, &got);
 
 		if (rc)
 			return done ? done : lx_errno(rc);
 		if (got == 0)
 			break;                 /* end of file */
-		if (ulx_user_copy_out((uint64_t)uaddr + (uint64_t)done, chunk, got) < 0)
+		if (ulx_user_copy_out(uaddr + (uint64_t)done, io_chunk, got) < 0)
 			return done ? done : -LX_EFAULT;
-		f->off += got;
+		*off += got;
 		done += (long)got;
 	}
 	return done;
+}
+
+long lx_vfs_read(long fd, long uaddr, long count)
+{
+	struct lx_file *f = file_of(fd);
+
+	if (!f)
+		return -LX_EBADF;
+	return copy_out_of(f, &f->off, (uint64_t)uaddr, count);
+}
+
+/* pread64: as read, at pos, and the file's own offset does not move */
+long lx_vfs_pread(long fd, long uaddr, long count, long pos)
+{
+	struct lx_file *f = file_of(fd);
+	uint64_t off;
+
+	if (!f)
+		return -LX_EBADF;
+	if (pos < 0)
+		return -LX_EINVAL;
+	off = (uint64_t)pos;
+	return copy_out_of(f, &off, (uint64_t)uaddr, count);
 }
 
 long lx_lseek(long fd, long off, long whence)

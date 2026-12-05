@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -97,6 +98,37 @@ static void check_numbers(void)
 	close(fd);
 }
 
+/* pread leaves the file offset alone, and a private mapping of the file
+ * holds its bytes. */
+static void check_pread_and_map(void)
+{
+	char chunk[10];
+	int fd = open("/lib/numbers.txt", O_RDONLY);
+	char *map;
+	int same = 1;
+
+	CHECK(fd >= 0, "open /lib/numbers.txt for pread");
+	if (fd < 0)
+		return;
+	CHECK(pread(fd, chunk, 10, 9990) == 10 && memcmp(chunk, "line 1000\n", 10) == 0,
+	      "pread of /lib/numbers.txt");
+	CHECK(lseek(fd, 0, SEEK_CUR) == 0, "pread leaves the offset alone");
+
+	map = mmap(NULL, 10000, PROT_READ, MAP_PRIVATE, fd, 0);
+	CHECK(map != MAP_FAILED, "mmap /lib/numbers.txt");
+	if (map != MAP_FAILED) {
+		for (long i = 0; i < 10000; i++) {
+			if (map[i] != numbers_byte(i))
+				same = 0;
+		}
+		CHECK(same, "mapped contents of /lib/numbers.txt");
+		if (same)
+			printf("volume: pread and mmap of /lib/numbers.txt verified\n");
+		munmap(map, 10000);
+	}
+	close(fd);
+}
+
 static void check_directory(void)
 {
 	static const char *want[] = { "hello.txt", "dir", "lib" };
@@ -142,6 +174,7 @@ int main(void)
 {
 	check_hello();
 	check_numbers();
+	check_pread_and_map();
 	check_directory();
 	check_refusals();
 	if (failures == 0)

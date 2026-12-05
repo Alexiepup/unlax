@@ -337,6 +337,7 @@ check: all
 	  "started linux-volume (pid [0-9]*, compat linux)" \
 	  "volume: /hello.txt: hello from a LaxFS volume" \
 	  "volume: /lib/numbers.txt verified (10000 bytes)" \
+	  "volume: pread and mmap of /lib/numbers.txt verified" \
 	  "volume: root has 3 entries, all expected" \
 	  "volume: /nope: missing file refused" \
 	  "volume: write refused, read-only" \

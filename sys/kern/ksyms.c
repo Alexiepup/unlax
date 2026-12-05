@@ -101,6 +101,7 @@ KSYM(ulx_volume_mount);
 KSYM(ulx_volume_resolve);
 KSYM(ulx_volume_stat);
 KSYM(ulx_volume_read);
+KSYM(ulx_volume_readdir);
 
 uintptr_t ksym_lookup(const char *name)
 {

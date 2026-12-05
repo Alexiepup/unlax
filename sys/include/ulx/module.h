@@ -141,6 +141,13 @@ int ulx_volume_stat(struct ulx_volume *v, uint64_t ino, uint64_t *size, uint32_t
 int ulx_volume_read(struct ulx_volume *v, uint64_t ino, uint64_t off,
 		    void *buf, size_t len, size_t *got);
 
+/* List a directory one entry at a time.  Start with *cookie = 0 and call
+ * again for each entry; the name is copied to name (at least 256 bytes) and
+ * terminated.  Entries come in hash order, and "." and ".." are not listed.
+ * Returns ULX_ENOENT after the last entry. */
+int ulx_volume_readdir(struct ulx_volume *v, uint64_t dir, uint64_t *cookie,
+		       char *name, size_t *namelen, uint64_t *ino, uint8_t *type);
+
 /* ---- compatibility modes (bolt-only) ----
  *
  * A mode changes how a process's program image is built and how its system

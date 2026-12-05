@@ -128,3 +128,21 @@ int ulx_volume_read(struct ulx_volume *v, uint64_t ino, uint64_t off,
 		return ULX_EINVAL;
 	return ulx_error(laxfs_read_file(&v->fs, ino, off, buf, len, got));
 }
+
+int ulx_volume_readdir(struct ulx_volume *v, uint64_t dir, uint64_t *cookie,
+		       char *name, size_t *namelen, uint64_t *ino, uint8_t *type)
+{
+	struct laxfs_dirent ent;
+	int rc;
+
+	if (!v || !cookie || !name || !namelen || !ino || !type)
+		return ULX_EINVAL;
+	rc = laxfs_readdir(&v->fs, dir, cookie, &ent);
+	if (rc)
+		return ulx_error(rc);
+	memcpy(name, ent.name, (size_t)ent.namelen + 1);
+	*namelen = ent.namelen;
+	*ino = ent.ino;
+	*type = ent.type;
+	return 0;
+}

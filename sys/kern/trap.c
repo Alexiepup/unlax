@@ -33,6 +33,18 @@ void isr_dispatch(struct trap_frame *tf)
 {
 	unsigned v = (unsigned)tf->vector;
 
+	if (v == ULX_FAST_SYSCALL_VECTOR) {
+		/* the `syscall` instruction: only a process in a compatibility
+		 * mode has a table for it; anyone else gets -ENOSYS */
+		if (cur_proc && cur_proc->compat)
+			tf->rax = (uint64_t)syscall_dispatch((unsigned)tf->rax,
+							     tf->rdi, tf->rsi, tf->rdx,
+							     tf->r10, tf->r8, tf->r9);
+		else
+			tf->rax = (uint64_t)ULX_ENOSYS;
+		return;
+	}
+
 	if (v == ULX_SYSCALL_VECTOR) {
 		tf->rax = (uint64_t)syscall_dispatch((unsigned)tf->rax,
 						     tf->rdi, tf->rsi, tf->rdx,

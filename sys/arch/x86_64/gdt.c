@@ -45,9 +45,30 @@ static void set_tss_descriptor(uint64_t base, uint32_t limit)
 	gdt[6] = hi;
 }
 
+extern uint64_t syscall_kstack;     /* isr.S: the stack syscall_entry switches to */
+extern char syscall_entry[];        /* isr.S */
+
 void tss_set_kernel_stack(uint64_t rsp0)
 {
 	tss.rsp0 = rsp0;
+	syscall_kstack = rsp0;
+}
+
+/* MSRs for the `syscall` instruction (see syscall_entry in isr.S). */
+#define MSR_EFER    0xC0000080u
+#define MSR_STAR    0xC0000081u
+#define MSR_LSTAR   0xC0000082u
+#define MSR_SFMASK  0xC0000084u
+#define EFER_SCE    (1ULL << 0)
+
+void syscall_msr_init(void)
+{
+	/* STAR: kernel CS is SEL_KCODE (SS follows it, as SEL_KDATA does).  The
+	 * sysret base is 0x10, which gives user SS 0x1b and CS 0x23. */
+	wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
+	wrmsr(MSR_STAR, (0x10ULL << 48) | ((uint64_t)SEL_KCODE << 32));
+	wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
+	wrmsr(MSR_SFMASK, RFLAGS_IF | (1ULL << 8) | (1ULL << 10));   /* IF, TF, DF */
 }
 
 /* Install the I/O bitmap of the process about to run.  The CPU checks it

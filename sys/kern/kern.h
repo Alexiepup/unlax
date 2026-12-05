@@ -150,6 +150,7 @@ void irq_enable_line(unsigned irq);
 
 /* ---- syscalls (syscall.c) ---- */
 void syscall_init(void);
+void syscall_msr_init(void);        /* gdt.c: the `syscall` instruction */
 long syscall_dispatch(unsigned nr, long a0, long a1, long a2,
 		      long a3, long a4, long a5);
 int  syscall_bolt_register(int nr, ulx_syscall_fn fn, const char *name);

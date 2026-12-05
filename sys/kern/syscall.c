@@ -268,6 +268,8 @@ static void core_set(int nr, sys_fn fn, const char *name)
 
 void syscall_init(void)
 {
+	syscall_msr_init();
+
 	core_set(SYS_EXIT,          sys_exit,          "exit");
 	core_set(SYS_YIELD,         sys_yield,         "yield");
 	core_set(SYS_GETPID,        sys_getpid,        "getpid");

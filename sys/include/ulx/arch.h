@@ -105,6 +105,10 @@ struct trap_frame {
 #define SEL_UCODE   0x23   /* 0x20 | RPL 3 */
 #define SEL_TSS     0x28
 
+/* Pseudo-vector for the `syscall` instruction (no IDT entry: the entry stub
+ * builds the frame itself).  Lets the kernel tell it from int $0x80. */
+#define ULX_FAST_SYSCALL_VECTOR 0x100
+
 /* one bit per I/O port, 65536 ports */
 #define IO_BITMAP_BYTES 8192
 

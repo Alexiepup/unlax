@@ -94,6 +94,35 @@ intr_return:
 	iretq
 
 /*
+ * The `syscall` instruction entry, for Linux-ABI calls.  The CPU leaves %rsp
+ * on the user stack, puts the user rip in %rcx and rflags in %r11, loads CS
+ * and SS from STAR and clears IF (SFMASK).  We switch to the thread's kernel
+ * stack, build the frame an interrupt would have built, and join isr_common
+ * with the pseudo-vector ULX_FAST_SYSCALL_VECTOR.  Interrupts stay off.
+ */
+	.section .data
+	.align 8
+	.global syscall_kstack
+syscall_kstack:
+	.quad 0                             /* top of the running thread's kernel stack */
+syscall_user_rsp:
+	.quad 0
+	.text
+
+	.global syscall_entry
+syscall_entry:
+	movq %rsp, syscall_user_rsp(%rip)
+	movq syscall_kstack(%rip), %rsp
+	pushq $0x1b                         /* SEL_UDATA: ss */
+	pushq syscall_user_rsp(%rip)        /* rsp */
+	pushq %r11                          /* rflags */
+	pushq $0x23                         /* SEL_UCODE: cs */
+	pushq %rcx                          /* rip */
+	pushq $0                            /* error */
+	pushq $0x100                        /* ULX_FAST_SYSCALL_VECTOR */
+	jmp isr_common
+
+/*
  * void switch_context(uint64_t *save_ksp, uint64_t next_ksp)
  *
  * Saves the callee-saved registers on the current stack, stores the stack

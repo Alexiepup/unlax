@@ -60,6 +60,7 @@ static void boot_main(void)
 	struct initrd_entry e;
 
 	pic_init();
+	sse_init();
 	syscall_init();
 
 	if (boot_find_module(&start, &end) < 0)

@@ -49,6 +49,7 @@ void    *vm_alloc_module_pages(size_t npages);
 /* ---- architecture (arch/x86_64) ---- */
 void tss_set_kernel_stack(uint64_t rsp0);
 void arch_set_fs_base(uint64_t base);         /* the FS base MSR */
+void sse_init(void);                         /* enable SSE for user code */
 void tss_load_iomap(const uint8_t *bitmap);   /* IOMAP_BYTES, bit set = denied */
 void gdt_init(void);
 void idt_init(void);
@@ -118,6 +119,7 @@ struct proc {
 	uint64_t           mmio_next;                /* next free user va for device maps */
 	uint64_t           fs_base;                  /* thread pointer (arch_prctl), per process */
 	uint64_t           cstate[4];                /* private to the process's compatibility mode */
+	uint8_t            fpu[512] __attribute__((aligned(16)));  /* FXSAVE area: SSE state */
 
 	struct ipc_msg     queue[IPC_QUEUE_LEN];
 	unsigned           q_head, q_count;

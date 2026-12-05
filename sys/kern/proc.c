@@ -73,10 +73,25 @@ static void reap_zombies(void)
 	}
 }
 
+/* SSE state, per process.  The kernel runs without it, so the registers
+ * are still the outgoing process's when switch_to() is entered. */
+static inline void fpu_save(void *area)
+{
+	__asm__ volatile("fxsave (%0)" : : "r"(area) : "memory");
+}
+
+static inline void fpu_restore(const void *area)
+{
+	__asm__ volatile("fxrstor (%0)" : : "r"(area) : "memory");
+}
+
 static void switch_to(struct proc *next)
 {
 	struct proc *prev = cur_proc;
 
+	if (prev)
+		fpu_save(prev->fpu);
+	fpu_restore(next->fpu);
 	cur_proc = next;
 	tss_set_kernel_stack(next->kstack_top);
 	if (iomap_owner != next) {
@@ -362,6 +377,10 @@ int proc_create(const char *name, const void *elf, size_t len,
 	memset(p, 0, sizeof(*p));
 	p->pid = (int)(p - procs) + 1;
 	strncpy(p->name, name, sizeof(p->name) - 1);
+	p->fpu[0] = 0x7f;                              /* FCW: default x87 control */
+	p->fpu[1] = 0x03;
+	p->fpu[24] = 0x80;                             /* MXCSR: default, all masked */
+	p->fpu[25] = 0x1f;
 	memset(p->iomap, 0xff, sizeof(p->iomap));     /* no ports until granted */
 	if (apply_grants(p, grants) < 0) {
 		kwarn("%s: bad grant list '%s'\n", name, grants ? grants : "");

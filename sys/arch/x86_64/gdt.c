@@ -61,6 +61,23 @@ void tss_set_kernel_stack(uint64_t rsp0)
 #define MSR_SFMASK  0xC0000084u
 #define EFER_SCE    (1ULL << 0)
 
+/* Let user code use SSE (libc string functions do).  The kernel itself is
+ * built without SSE and never touches these registers; a process's SSE
+ * state is saved and restored by switch_to() (see proc.c). */
+void sse_init(void)
+{
+	uint64_t cr0, cr4;
+
+	__asm__ volatile("clts");                       /* clear TS */
+	__asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+	cr0 &= ~(1ULL << 2);                            /* EM: no emulation */
+	cr0 |= (1ULL << 1);                             /* MP */
+	__asm__ volatile("mov %0, %%cr0" : : "r"(cr0));
+	__asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+	cr4 |= (1ULL << 9) | (1ULL << 10);              /* OSFXSR, OSXMMEXCPT */
+	__asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
+}
+
 #define MSR_FS_BASE 0xC0000100u
 
 void arch_set_fs_base(uint64_t base)

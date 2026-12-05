@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * proc.c - processes and the scheduler.
+ * proc.c - processes, capabilities and the scheduler.
  *
  * A process is one address space, one kernel stack and one user thread.
  * Scheduling is round-robin and preemptive: the PIT ticks at 100 Hz and
@@ -12,6 +12,16 @@
  * kernel does so with switch_context(); a process that is interrupted in
  * user mode resumes through its trap frame.  Both kinds of resume point
  * live on the process's kernel stack.
+ *
+ * Capabilities.  Every process starts with no hardware access.  The boot
+ * manifest may grant I/O ports, IRQ lines and device memory (see the
+ * grant syntax in <ulx/abi.h>).  Port grants are enforced by the CPU
+ * through the I/O bitmap in the TSS, which the scheduler reloads when the
+ * port owner changes.
+ *
+ * Exit.  A process that exits becomes a zombie.  It cannot be freed while
+ * the CPU is still running on its kernel stack, so the scheduler reaps
+ * zombies later, from some other process's context.
  */
 #include <ulx/kernel.h>
 #include "kern.h"
@@ -19,6 +29,7 @@
 struct proc procs[MAX_PROCS];
 struct proc *cur_proc;
 static uint64_t boot_ksp;            /* saved context of kmain itself */
+static struct proc *iomap_owner;     /* whose port bitmap the TSS holds */
 
 static struct proc *pick_next(void)
 {
@@ -32,12 +43,46 @@ static struct proc *pick_next(void)
 	return NULL;
 }
 
+static void reap(struct proc *z)
+{
+	char name[32];
+
+	strncpy(name, z->name, sizeof(name));
+
+	if (iomap_owner == z)
+		iomap_owner = NULL;
+	svc_drop_pid(z->pid);
+	if (read_cr3() == z->cr3)
+		vm_switch(vm_kernel_pml4());   /* never free the table we run on */
+	vm_destroy(z->cr3);
+	for (unsigned i = 0; i < KSTACK_PAGES; i++)
+		pmm_free(z->kstack_pa + i * PAGE_SIZE);
+	memset(z, 0, sizeof(*z));
+	kinfo("reaped %s, %lu KiB free\n", name,
+	      (unsigned long)(pmm_free_pages() * PAGE_SIZE / 1024));
+}
+
+/* Free every zombie except the one we are running on, if any. */
+static void reap_zombies(void)
+{
+	for (int i = 0; i < MAX_PROCS; i++) {
+		struct proc *z = &procs[i];
+
+		if (z->state == PROC_ZOMBIE && z != cur_proc)
+			reap(z);
+	}
+}
+
 static void switch_to(struct proc *next)
 {
 	struct proc *prev = cur_proc;
 
 	cur_proc = next;
 	tss_set_kernel_stack(next->kstack_top);
+	if (iomap_owner != next) {
+		tss_load_iomap(next->iomap);
+		iomap_owner = next;
+	}
 	vm_switch(next->cr3);
 	switch_context(prev ? &prev->ksp : &boot_ksp, next->ksp);
 }
@@ -46,8 +91,10 @@ static void switch_to(struct proc *next)
  * caller is picked again (or immediately if nobody else can run). */
 static void sched_switch(void)
 {
-	struct proc *next = pick_next();
+	struct proc *next;
 
+	reap_zombies();
+	next = pick_next();
 	if (!next || next == cur_proc)
 		return;
 	switch_to(next);
@@ -143,8 +190,9 @@ void sched_start(void)
 	panic("scheduler returned to boot context");
 }
 
-/* Lay out the first frame a new process will "return" into. */
-static void build_initial_stack(struct proc *p, uint64_t entry, bool driver)
+/* Lay out the first frame a new process will "return" into.  User code
+ * runs at IOPL 0; its port access is decided by the I/O bitmap alone. */
+static void build_initial_stack(struct proc *p, uint64_t entry)
 {
 	struct trap_frame *tf;
 	uint64_t *ret;
@@ -154,7 +202,7 @@ static void build_initial_stack(struct proc *p, uint64_t entry, bool driver)
 	tf->rip = entry;
 	tf->cs = SEL_UCODE;
 	tf->ss = SEL_UDATA;
-	tf->rflags = RFLAGS_IF | 0x2 | (driver ? RFLAGS_IOPL3 : 0);
+	tf->rflags = RFLAGS_IF | 0x2;
 	tf->rsp = USER_STACK_TOP - 8;
 
 	/* switch_context frame: six callee-saved registers, then the return
@@ -165,16 +213,117 @@ static void build_initial_stack(struct proc *p, uint64_t entry, bool driver)
 	p->ksp = (uint64_t)(uintptr_t)(ret - 6);
 }
 
-int proc_create(const char *name, const void *elf, size_t len, bool driver)
+/* ---- grant parsing (see the syntax in <ulx/abi.h>) ---- */
+
+static const char *parse_num(const char *s, int base, uint64_t *out)
+{
+	uint64_t v = 0;
+	int n = 0;
+
+	for (;;) {
+		int d;
+
+		if (*s >= '0' && *s <= '9')
+			d = *s - '0';
+		else if (base == 16 && *s >= 'a' && *s <= 'f')
+			d = *s - 'a' + 10;
+		else if (base == 16 && *s >= 'A' && *s <= 'F')
+			d = *s - 'A' + 10;
+		else
+			break;
+		if (d >= base)
+			break;
+		v = v * base + (uint64_t)d;
+		s++;
+		n++;
+	}
+	if (!n)
+		return NULL;
+	*out = v;
+	return s;
+}
+
+/* Parse "a" or "a-b" (or "a,b,..." for decimal lists) into [lo, hi]. */
+static const char *parse_range(const char *s, int base, uint64_t *lo, uint64_t *hi)
+{
+	s = parse_num(s, base, lo);
+	if (!s)
+		return NULL;
+	*hi = *lo;
+	if (*s == '-') {
+		s = parse_num(s + 1, base, hi);
+		if (!s || *hi < *lo)
+			return NULL;
+	}
+	return s;
+}
+
+static int apply_grants(struct proc *p, const char *spec)
+{
+	if (!spec)
+		return 0;
+
+	while (*spec) {
+		uint64_t lo, hi;
+
+		if (strncmp(spec, "io=", 3) == 0) {
+			spec += 3;
+			for (;;) {
+				spec = parse_range(spec, 16, &lo, &hi);
+				if (!spec || hi > 0xffff)
+					return -1;
+				for (uint64_t port = lo; port <= hi; port++)
+					p->iomap[port / 8] &= (uint8_t)~(1u << (port % 8));
+				if (*spec != ',')
+					break;
+				spec++;
+			}
+		} else if (strncmp(spec, "irq=", 4) == 0) {
+			spec += 4;
+			for (;;) {
+				spec = parse_range(spec, 10, &lo, &hi);
+				if (!spec || hi >= 16)
+					return -1;
+				for (uint64_t irq = lo; irq <= hi; irq++)
+					p->irq_mask |= (uint16_t)(1u << irq);
+				if (*spec != ',')
+					break;
+				spec++;
+			}
+		} else if (strncmp(spec, "mem=", 4) == 0) {
+			spec += 4;
+			for (;;) {
+				spec = parse_range(spec, 16, &lo, &hi);
+				if (!spec || p->nmem == MAX_MEM_GRANTS)
+					return -1;
+				p->mem[p->nmem].lo = lo;
+				p->mem[p->nmem].hi = hi;
+				p->nmem++;
+				if (*spec != ',')
+					break;
+				spec++;
+			}
+		} else {
+			return -1;
+		}
+
+		if (*spec == '+')
+			spec++;
+		else if (*spec)
+			return -1;
+	}
+	return 0;
+}
+
+int proc_create(const char *name, const void *elf, size_t len,
+		bool driver, const char *grants)
 {
 	struct proc *p = NULL;
-	uint64_t entry, kpa;
-	uint64_t cr3;
+	uint64_t entry, kpa, cr3;
 
 	for (int i = 0; i < MAX_PROCS; i++) {
 		if (procs[i].state == PROC_UNUSED) {
 			p = &procs[i];
-			p->pid = i + 1;
 			break;
 		}
 	}
@@ -186,26 +335,42 @@ int proc_create(const char *name, const void *elf, size_t len, bool driver)
 		return ULX_ENOMEM;
 	if (proc_load_elf(cr3, elf, len, &entry) < 0) {
 		kwarn("%s: bad program image\n", name);
+		vm_destroy(cr3);
 		return ULX_EINVAL;
 	}
 	for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE;
 	     va < USER_STACK_TOP; va += PAGE_SIZE) {
-		if (vm_map_user_page(cr3, va, NULL) < 0)
+		if (vm_map_user_page(cr3, va, NULL) < 0) {
+			vm_destroy(cr3);
 			return ULX_ENOMEM;
+		}
 	}
 
 	kpa = pmm_alloc_contig(KSTACK_PAGES);
-	if (!kpa)
+	if (!kpa) {
+		vm_destroy(cr3);
 		return ULX_ENOMEM;
+	}
 
 	memset(p, 0, sizeof(*p));
 	p->pid = (int)(p - procs) + 1;
 	strncpy(p->name, name, sizeof(p->name) - 1);
+	memset(p->iomap, 0xff, sizeof(p->iomap));     /* no ports until granted */
+	if (apply_grants(p, grants) < 0) {
+		kwarn("%s: bad grant list '%s'\n", name, grants);
+		for (unsigned i = 0; i < KSTACK_PAGES; i++)
+			pmm_free(kpa + i * PAGE_SIZE);
+		vm_destroy(cr3);
+		memset(p, 0, sizeof(*p));
+		return ULX_EINVAL;
+	}
+
 	p->cr3 = cr3;
 	p->driver = driver;
 	p->kstack_pa = kpa;
 	p->kstack_top = (uint64_t)(uintptr_t)PHYS_TO_VIRT(kpa) + KSTACK_PAGES * PAGE_SIZE;
-	build_initial_stack(p, entry, driver);
+	p->mmio_next = USER_MMIO_BASE;
+	build_initial_stack(p, entry);
 	p->state = PROC_RUNNABLE;
 
 	kinfo("started %s (pid %d%s)\n", p->name, p->pid,

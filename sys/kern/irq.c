@@ -61,6 +61,14 @@ int irq_wait_user(unsigned irq)
 	}
 }
 
+void irq_kernel_detach(unsigned irq)
+{
+	if (irq < IRQ_LINES) {
+		lines[irq].kfn = NULL;
+		lines[irq].karg = NULL;
+	}
+}
+
 int irq_kernel_attach(unsigned irq, ulx_irq_handler_fn fn, void *arg)
 {
 	if (irq >= IRQ_LINES || lines[irq].kfn)

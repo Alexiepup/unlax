@@ -6,7 +6,8 @@
  *
  *   1. CPU and memory: GDT, IDT, physical memory, a high-half stack.
  *   2. userspace drivers: every USERDRV entry of the initrd becomes a
- *      process with IOPL 3 that does its own I/O and registers a service.
+ *      process that gets only the I/O ports, IRQ lines and device memory
+ *      its boot manifest grants, and registers a service.
  *   3. kernel extensions: BOLT entries (new syscalls) and DRIVER entries
  *      (kernel drivers) are loaded in archive order.
  *   4. init: every PROGRAM entry becomes an ordinary process.
@@ -20,10 +21,43 @@
 
 #define BOOT_STACK_PAGES 4
 
+/* An initrd name is "base" or "base@grants".  Returns the grant list (or
+ * NULL) and copies the base name out. */
+static const char *split_name(const char *full, char *base, size_t max)
+{
+	size_t n = 0;
+
+	while (full[n] && full[n] != '@')
+		n++;
+	if (n >= max)
+		panic("initrd: name too long");
+	memcpy(base, full, n);
+	base[n] = '\0';
+	return full[n] == '@' ? full + n + 1 : NULL;
+}
+
+static void spawn(const struct initrd_entry *e, bool driver)
+{
+	char base[32];
+	const char *grants = split_name(e->name, base, sizeof(base));
+
+	if (proc_create(base, e->data, e->size, driver, grants) < 0)
+		kwarn("could not start %s\n", base);
+}
+
+static void load_module(const struct initrd_entry *e, int kind)
+{
+	char base[ULX_MODULE_NAME_MAX];
+
+	split_name(e->name, base, sizeof(base));
+	module_load(base, e->data, e->size, kind);
+}
+
 /* Runs on the high-half boot stack. */
 static void boot_main(void)
 {
 	uint64_t start, end;
+	struct initrd_entry e;
 
 	pic_init();
 	syscall_init();
@@ -32,16 +66,14 @@ static void boot_main(void)
 		panic("no initrd");
 	kinfo("initrd at %p, %lu bytes\n", PHYS_TO_VIRT(start),
 	      (unsigned long)(end - start));
-
 	if (initrd_open(start, end) < 0)
 		panic("initrd: bad magic");
 
 	/* 2. userspace drivers */
-	struct initrd_entry e;
 	kinfo("starting userspace drivers\n");
 	while (initrd_next(&e)) {
 		if (e.kind == INITRD_USERDRV)
-			proc_create(e.name, e.data, e.size, true);
+			spawn(&e, true);
 	}
 
 	/* 3. kernel extensions: bolts and drivers, in archive order */
@@ -49,16 +81,16 @@ static void boot_main(void)
 	initrd_open(start, end);
 	while (initrd_next(&e)) {
 		if (e.kind == INITRD_BOLT)
-			module_load(e.name, e.data, e.size, ULX_BOLT);
+			load_module(&e, ULX_BOLT);
 		else if (e.kind == INITRD_DRIVER)
-			module_load(e.name, e.data, e.size, ULX_DRIVER);
+			load_module(&e, ULX_DRIVER);
 	}
 
 	/* 4. init programs */
 	initrd_open(start, end);
 	while (initrd_next(&e)) {
 		if (e.kind == INITRD_PROGRAM)
-			proc_create(e.name, e.data, e.size, false);
+			spawn(&e, false);
 	}
 
 	/* 5. run */

@@ -5,7 +5,8 @@
 #
 #   mkinitrd.py OUT KIND:NAME=PATH [KIND:NAME=PATH ...]
 #
-# KIND is one of: init, userdrv, bolt, driver.  Entries are written in the
+# KIND is one of: init, userdrv, bolt, driver.  NAME may carry a grant
+# list after "@", e.g. uart@io=3f8-3ff (see sys/include/ulx/abi.h).  Entries are written in the
 # order given, and that order is the boot order within each kind.
 
 import struct
@@ -38,7 +39,8 @@ def main(argv):
     out_path = argv[1]
     entries = []
     for spec in argv[2:]:
-        head, _, path = spec.partition("=")
+        # the name may carry "=" inside a grant list; the path comes last
+        head, _, path = spec.rpartition("=")
         kind_s, _, name = head.partition(":")
         if kind_s not in KINDS or not name or not path:
             sys.stderr.write(f"mkinitrd: bad entry '{spec}'\n")

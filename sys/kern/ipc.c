@@ -95,6 +95,14 @@ int svc_register(const char *name)
 	return ULX_ENOMEM;
 }
 
+/* A dead process's names stop resolving. */
+void svc_drop_pid(int pid)
+{
+	for (int i = 0; i < SVC_MAX; i++)
+		if (services[i].pid == pid)
+			services[i].pid = 0;
+}
+
 int svc_lookup(const char *name)
 {
 	struct service *s = find_service(name);

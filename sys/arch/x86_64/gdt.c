@@ -18,6 +18,9 @@ struct tss64 {
 	uint64_t reserved2;
 	uint16_t reserved3;
 	uint16_t iomap_base;
+	/* I/O permission bitmap: one bit per port, set = denied.  The CPU
+	 * requires a byte of all ones after the last bit, hence + 1. */
+	uint8_t  iomap[IO_BITMAP_BYTES + 1];
 } __attribute__((packed));
 
 static uint64_t gdt[7] __attribute__((aligned(16)));
@@ -47,6 +50,13 @@ void tss_set_kernel_stack(uint64_t rsp0)
 	tss.rsp0 = rsp0;
 }
 
+/* Install the I/O bitmap of the process about to run.  The CPU checks it
+ * for every port access from ring 3. */
+void tss_load_iomap(const uint8_t *bitmap)
+{
+	memcpy(tss.iomap, bitmap, IO_BITMAP_BYTES);
+}
+
 void gdt_init(void)
 {
 	struct gdt_ptr gp;
@@ -58,7 +68,8 @@ void gdt_init(void)
 	gdt[4] = 0x00affa000000ffffULL;   /* 0x20 user code, ring 3, 64-bit */
 
 	memset(&tss, 0, sizeof(tss));
-	tss.iomap_base = sizeof(tss);     /* no I/O bitmap: IOPL decides */
+	memset(tss.iomap, 0xff, sizeof(tss.iomap));    /* deny every port by default */
+	tss.iomap_base = offsetof(struct tss64, iomap);
 	set_tss_descriptor((uint64_t)&tss, sizeof(tss) - 1);
 
 	gp.limit = sizeof(gdt) - 1;

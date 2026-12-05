@@ -21,9 +21,80 @@
 static int loading_kind;                    /* kind of the module in init() */
 static uint64_t secaddr[MODULE_MAX_SECTIONS];
 
+/* What each loaded module owns, so unloading can undo exactly that. */
+#define MODULE_TABLE    32
+#define MODULE_MAX_SYS  16
+
+struct loaded_module {
+	bool      used;
+	char      name[ULX_MODULE_NAME_MAX];
+	int       kind;
+	void    (*exit)(void);
+	uint64_t  area;                       /* first page in the module window */
+	size_t    npages;
+	int       sys[MODULE_MAX_SYS];        /* syscall numbers it registered   */
+	unsigned  nsys;
+	uint16_t  irqs;                       /* IRQ lines it attached           */
+};
+
+static struct loaded_module loaded[MODULE_TABLE];
+static struct loaded_module *loading;     /* the module whose init() runs now */
+
 int module_loading_kind(void)
 {
 	return loading_kind;
+}
+
+void module_note_syscall(int nr)
+{
+	if (loading && loading->nsys < MODULE_MAX_SYS)
+		loading->sys[loading->nsys++] = nr;
+}
+
+void module_note_irq(unsigned irq)
+{
+	if (loading && irq < 16)
+		loading->irqs |= (uint16_t)(1u << irq);
+}
+
+static void free_area(uint64_t area, size_t npages)
+{
+	for (size_t i = 0; i < npages; i++) {
+		uint64_t pa = vm_unmap(vm_kernel_pml4(), area + i * PAGE_SIZE);
+		if (pa)
+			pmm_free(pa);
+	}
+}
+
+/* Undo everything a module did and forget it. */
+static void module_release(struct loaded_module *m)
+{
+	for (unsigned i = 0; i < m->nsys; i++)
+		syscall_bolt_unregister(m->sys[i]);
+	for (unsigned irq = 0; irq < 16; irq++) {
+		if (m->irqs & (1u << irq))
+			irq_kernel_detach(irq);
+	}
+	free_area(m->area, m->npages);
+	memset(m, 0, sizeof(*m));
+}
+
+/* Unload a loaded module by name: its exit(), then release everything. */
+int module_unload(const char *name)
+{
+	for (unsigned i = 0; i < MODULE_TABLE; i++) {
+		struct loaded_module *m = &loaded[i];
+
+		if (!m->used || strcmp(m->name, name) != 0)
+			continue;
+		if (m->exit)
+			m->exit();
+		kinfo("unloaded %s '%s'\n",
+		      m->kind == ULX_BOLT ? "bolt" : "driver", m->name);
+		module_release(m);
+		return 0;
+	}
+	return ULX_ENOENT;
 }
 
 uintptr_t ksym_lookup(const char *name);     /* kern/ksyms.c */
@@ -148,6 +219,9 @@ int module_load(const char *name, const void *obj, size_t len, int want_kind)
 	const struct ulx_module *desc = NULL;
 	uint64_t total = 0, area_base;
 	size_t npages;
+	struct loaded_module *m;
+	unsigned slot;
+	int rc;
 
 	if (len < sizeof(*eh) || memcmp(eh->e_ident, ELFMAG, 4) != 0 ||
 	    eh->e_type != ET_REL || eh->e_machine != EM_X86_64 ||
@@ -252,15 +326,40 @@ int module_load(const char *name, const void *obj, size_t len, int want_kind)
 		return -1;
 	}
 
-	/* 5. run init with the kind visible to the kernel API */
-	loading_kind = (int)desc->kind;
-	if (desc->init && desc->init() != 0) {
-		kwarn("module %s: init failed\n", name);
-		loading_kind = 0;
+	/* 5. record the module, then run init with its kind visible to the API */
+	for (unsigned i = 0; i < MODULE_TABLE; i++) {
+		if (loaded[i].used && strcmp(loaded[i].name, desc->name) == 0) {
+			kwarn("module %s: '%s' is already loaded\n", name, desc->name);
+			free_area(area_base, npages);
+			return -1;
+		}
+	}
+	for (slot = 0; slot < MODULE_TABLE && loaded[slot].used; slot++)
+		;
+	if (slot == MODULE_TABLE) {
+		kwarn("module %s: too many modules\n", name);
+		free_area(area_base, npages);
 		return -1;
 	}
-	loading_kind = 0;
+	m = &loaded[slot];
+	m->used = true;
+	m->kind = (int)desc->kind;
+	m->exit = desc->exit;
+	m->area = area_base;
+	m->npages = npages;
+	strncpy(m->name, desc->name, sizeof(m->name) - 1);
 
+	loading = m;
+	loading_kind = (int)desc->kind;
+	rc = (desc->init && desc->init() != 0) ? -1 : 0;
+	loading_kind = 0;
+	loading = NULL;
+
+	if (rc != 0) {
+		kwarn("module %s: init failed\n", name);
+		module_release(m);
+		return -1;
+	}
 	kinfo("loaded %s '%s'\n",
 	      desc->kind == ULX_BOLT ? "bolt" : "driver", desc->name);
 	return 0;

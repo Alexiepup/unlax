@@ -18,12 +18,6 @@
 #include "kern.h"
 #include <ulx/arch.h>
 
-#define PTE_P    (1ULL << 0)
-#define PTE_W    (1ULL << 1)
-#define PTE_U    (1ULL << 2)
-#define PTE_PS   (1ULL << 7)
-#define PTE_ADDR 0x000ffffffffff000ULL
-
 #define PML4_IDX(v) (((v) >> 39) & 511)
 #define PDPT_IDX(v) (((v) >> 30) & 511)
 #define PD_IDX(v)   (((v) >> 21) & 511)
@@ -128,6 +122,62 @@ int vm_map_user_page(uint64_t pml4_pa, uint64_t virt, uint64_t *out_pa)
 	if (out_pa)
 		*out_pa = pa;
 	return 0;
+}
+
+/* Remove the mapping of one page; returns the frame it used to point to. */
+uint64_t vm_unmap(uint64_t pml4_pa, uint64_t virt)
+{
+	uint64_t *level = table(pml4_pa);
+	uint64_t idx[3] = { PML4_IDX(virt), PDPT_IDX(virt), PD_IDX(virt) };
+	uint64_t pa;
+
+	for (int i = 0; i < 3; i++) {
+		uint64_t e = level[idx[i]];
+		if (!(e & PTE_P) || (e & PTE_PS))
+			return 0;
+		level = table(e & PTE_ADDR);
+	}
+	if (!(level[PT_IDX(virt)] & PTE_P))
+		return 0;
+	pa = level[PT_IDX(virt)] & PTE_ADDR;
+	level[PT_IDX(virt)] = 0;
+	__asm__ volatile("invlpg (%0)" : : "r"(virt) : "memory");
+	return pa;
+}
+
+/* Free a table at `level` (3 = PDPT, 2 = PD, 1 = PT) and everything under it.
+ * Leaves are user frames and are freed, except device mappings, which
+ * belong to hardware. */
+static void free_table(uint64_t pa, int level)
+{
+	uint64_t *t = table(pa);
+
+	for (int i = 0; i < 512; i++) {
+		uint64_t e = t[i];
+
+		if (!(e & PTE_P))
+			continue;
+		if (level == 1) {
+			if (!(e & PTE_DEV))
+				pmm_free(e & PTE_ADDR);
+		} else if (!(e & PTE_PS)) {
+			free_table(e & PTE_ADDR, level - 1);
+		}
+	}
+	pmm_free(pa);
+}
+
+/* Free every user-half mapping and table of an address space, then the
+ * PML4 itself.  The kernel half is shared, so it is not touched. */
+void vm_destroy(uint64_t pml4_pa)
+{
+	uint64_t *pml4 = table(pml4_pa);
+
+	for (int i = 0; i < 256; i++) {
+		if (pml4[i] & PTE_P)
+			free_table(pml4[i] & PTE_ADDR, 3);
+	}
+	pmm_free(pml4_pa);
 }
 
 /* ---- kernel module window ---- */

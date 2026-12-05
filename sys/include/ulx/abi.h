@@ -25,7 +25,9 @@
 #define SYS_SVC_LOOKUP       7   /* (name) -> pid or -1            */
 #define SYS_IRQ_WAIT         8   /* (irq) -> 0, blocks until irq   */
 #define SYS_IRQ_ENABLE       9   /* (irq) -> 0, unmask a line      */
-#define SYS_COUNT           10
+#define SYS_MMIO_MAP        10   /* (phys, len) -> user va, granted */
+#define SYS_MODULE_UNLOAD   11   /* (name) -> 0, drivers only       */
+#define SYS_COUNT           12
 
 /* first number a bolt may register */
 #define SYS_BOLT_BASE       64
@@ -34,6 +36,9 @@
 /* IPC messages are copied through the kernel in fixed-size chunks */
 #define IPC_MSG_MAX         256
 #define SVC_NAME_MAX        32
+
+/* Grant lists in boot manifests: name@io=3f8-3ff,60+irq=4+mem=fee00000-fee00fff
+ * '+' separates fields, ',' separates ranges, '-' makes a range. */
 
 /* error values returned in %rax */
 #define ULX_EINVAL          (-1)

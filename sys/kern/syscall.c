@@ -178,10 +178,17 @@ static long sys_svc_lookup(long uname, long a1, long a2, long a3,
 	return svc_lookup(name);
 }
 
+/* IRQ lines are capabilities: a process may use only the lines its
+ * boot manifest names. */
+static bool irq_granted(long irq)
+{
+	return irq >= 0 && irq < 16 && (cur_proc->irq_mask & (1u << irq));
+}
+
 static long sys_irq_wait(long irq, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-	if (!cur_proc->driver)
+	if (!irq_granted(irq))
 		return ULX_EPERM;
 	return irq_wait_user((unsigned)irq);
 }
@@ -189,12 +196,55 @@ static long sys_irq_wait(long irq, long a1, long a2, long a3, long a4, long a5)
 static long sys_irq_enable(long irq, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-	if (!cur_proc->driver)
+	if (!irq_granted(irq))
 		return ULX_EPERM;
-	if (irq < 0 || irq > 15)
-		return ULX_EINVAL;
 	irq_enable_line((unsigned)irq);
 	return 0;
+}
+
+/* Map a granted range of physical device memory into the caller. */
+static bool mem_granted(uint64_t phys, uint64_t len)
+{
+	for (unsigned i = 0; i < cur_proc->nmem; i++) {
+		const struct mem_grant *g = &cur_proc->mem[i];
+		if (phys >= g->lo && phys <= g->hi && len - 1 <= g->hi - phys)
+			return true;
+	}
+	return false;
+}
+
+static long sys_mmio_map(long phys, long len, long a2, long a3, long a4, long a5)
+{
+	uint64_t va;
+
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	if (len <= 0 || (phys & (PAGE_SIZE - 1)) || (len & (PAGE_SIZE - 1)))
+		return ULX_EINVAL;
+	if (!mem_granted((uint64_t)phys, (uint64_t)len))
+		return ULX_EPERM;
+	va = cur_proc->mmio_next;
+	if ((uint64_t)len > USER_LIMIT - va)
+		return ULX_ENOMEM;
+	for (long off = 0; off < len; off += PAGE_SIZE) {
+		if (vm_map(cur_proc->cr3, va + off, (uint64_t)phys + off,
+			   PTE_U | PTE_W | PTE_PCD | PTE_PWT | PTE_DEV) < 0)
+			return ULX_ENOMEM;
+	}
+	cur_proc->mmio_next = va + (uint64_t)len;
+	return (long)va;
+}
+
+/* Unload a bolt or driver by name.  Only driver processes may do this. */
+static long sys_module_unload(long uname, long a1, long a2, long a3, long a4, long a5)
+{
+	char name[ULX_MODULE_NAME_MAX];
+
+	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+	if (!cur_proc->driver)
+		return ULX_EPERM;
+	if (copy_string_from_user(name, (uint64_t)uname, sizeof(name)) < 0)
+		return ULX_EINVAL;
+	return module_unload(name);
 }
 
 /* ---- table management ---- */
@@ -217,6 +267,8 @@ void syscall_init(void)
 	core_set(SYS_SVC_LOOKUP,    sys_svc_lookup,    "svc_lookup");
 	core_set(SYS_IRQ_WAIT,      sys_irq_wait,      "irq_wait");
 	core_set(SYS_IRQ_ENABLE,    sys_irq_enable,    "irq_enable");
+	core_set(SYS_MMIO_MAP,      sys_mmio_map,      "mmio_map");
+	core_set(SYS_MODULE_UNLOAD, sys_module_unload, "module_unload");
 }
 
 int syscall_bolt_register(int nr, ulx_syscall_fn fn, const char *name)
@@ -228,6 +280,14 @@ int syscall_bolt_register(int nr, ulx_syscall_fn fn, const char *name)
 	sys_table[nr].fn = (sys_fn)fn;
 	sys_table[nr].name = name;
 	return nr;
+}
+
+void syscall_bolt_unregister(int nr)
+{
+	if (nr >= SYS_BOLT_BASE && nr < SYS_BOLT_LIMIT) {
+		sys_table[nr].fn = NULL;
+		sys_table[nr].name = NULL;
+	}
 }
 
 long syscall_dispatch(unsigned nr, long a0, long a1, long a2,
@@ -246,5 +306,8 @@ int ulx_syscall_register(int nr, ulx_syscall_fn fn, const char *name)
 {
 	if (module_loading_kind() != ULX_BOLT)
 		return -1;
-	return syscall_bolt_register(nr, fn, name);
+	nr = syscall_bolt_register(nr, fn, name);
+	if (nr >= 0)
+		module_note_syscall(nr);
+	return nr;
 }

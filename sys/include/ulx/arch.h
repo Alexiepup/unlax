@@ -105,6 +105,9 @@ struct trap_frame {
 #define SEL_UCODE   0x23   /* 0x20 | RPL 3 */
 #define SEL_TSS     0x28
 
+/* one bit per I/O port, 65536 ports */
+#define IO_BITMAP_BYTES 8192
+
 #define RFLAGS_IF   (1ULL << 9)
 #define RFLAGS_IOPL3 (3ULL << 12)  /* granted to userspace drivers */
 

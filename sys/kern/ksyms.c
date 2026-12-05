@@ -27,7 +27,11 @@ extern struct ksym __ksyms_end[];
 
 int ulx_irq_attach(unsigned irq, ulx_irq_handler_fn fn, void *arg)
 {
-	return irq_kernel_attach(irq, fn, arg);
+	int rc = irq_kernel_attach(irq, fn, arg);
+
+	if (rc == 0)
+		module_note_irq(irq);
+	return rc;
 }
 
 void ulx_irq_enable(unsigned irq)

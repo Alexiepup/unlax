@@ -127,9 +127,20 @@ laxfs-tools:
 
 $(LAXFS_MKFS): laxfs-tools
 
-$(LAX_IMG): $(LAXFS_MKFS) $(LAXFS_ROOT_FILES)
+MUSL_CC ?= musl-gcc
+# The volume's root: the example files, plus the dynamic linker that the
+# dynamically linked test programs use.  musl's shared libc.so is its own
+# dynamic linker, so one file is enough.
+# musl's own shared libc, not glibc's: musl-gcc's search path finds the glibc
+# linker script first, so the musl sysroot's file is named here.
+MUSL_LIBC_SO ?= /usr/x86_64-linux-musl/lib64/libc.so
+LAX_ROOT := $(BUILD)/laxfs-root
+$(LAX_IMG): $(LAXFS_MKFS) $(LAXFS_ROOT_FILES) $(MUSL_LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LAXFS_MKFS) examples/laxfs/root $@ unlax-test
+	@rm -rf $(LAX_ROOT) && mkdir -p $(LAX_ROOT)
+	cp -r examples/laxfs/root/. $(LAX_ROOT)/
+	cp $(MUSL_LIBC_SO) $(LAX_ROOT)/lib/ld-musl-x86_64.so.1
+	$(LAXFS_MKFS) $(LAX_ROOT) $@ unlax-test
 
 # ---- bolts outside the kernel tree: compiled like kernel code, then linked ----
 
@@ -159,7 +170,6 @@ $(BUILD)/usr/%.S.o: usr/%.S
 	$(CC) $(UFLAGS) -c $< -o $@
 
 # A real Linux program: an ordinary C program built with musl (static).
-MUSL_CC ?= musl-gcc
 LINUX_MUSL_BIN := $(BIN)/linux-musl.elf
 $(LINUX_MUSL_BIN): examples/linux/musl-hello.c
 	@mkdir -p $(dir $@)
@@ -170,6 +180,12 @@ LINUX_VOLUME_BIN := $(BIN)/linux-volume.elf
 $(LINUX_VOLUME_BIN): examples/linux/volume.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
+
+# A dynamically linked program: its interpreter comes from the volume.
+LINUX_DYNAMIC_BIN := $(BIN)/linux-dynamic.elf
+$(LINUX_DYNAMIC_BIN): examples/linux/dynamic.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -no-pie -O2 -Wall -o $@ $<
 
 # POSIX threads: mutexes, condition variables, joins, shared memory and files.
 LINUX_THREADS_BIN := $(BIN)/linux-threads.elf
@@ -211,7 +227,7 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 # Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
-                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
+                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(LINUX_DYNAMIC_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
                      $(LINUX_BOLT_OBJ) $(THREADS_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
                      $(LAXCHECK_OBJ) \
                      $(if $(LUA_SRC),$(LUA_BIN))
@@ -234,6 +250,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    init:linux-musl@compat=linux=$(LINUX_MUSL_BIN) \
 	    init:linux-volume@compat=linux=$(LINUX_VOLUME_BIN) \
 	    init:linux-threads@compat=linux=$(LINUX_THREADS_BIN) \
+	    init:linux-dynamic@compat=linux=$(LINUX_DYNAMIC_BIN) \
 	    $(if $(LUA_SRC),init:linux-lua@compat=linux=$(LUA_BIN)) \
 	    init:init=$(BIN)/init.elf
 
@@ -354,6 +371,9 @@ check: all
 	  "threads: join returned the thread's value ok" \
 	  "threads: all checks passed" \
 	  "linux-threads (pid [0-9]*) exited with status 0" \
+	  "started linux-dynamic (pid [0-9]*, compat linux)" \
+	  "dynamic: hello from a dynamically linked program (39 bytes)" \
+	  "linux-dynamic (pid [0-9]*) exited with status 0" \
 	  $(LUA_CHECK) \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \

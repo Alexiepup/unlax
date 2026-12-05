@@ -35,9 +35,10 @@ DRIVER_OBJ := $(BUILD)/sys/drivers/cmos/cmos.c.o
 # userspace
 USER_LIB_OBJ := $(BUILD)/usr/lib/start.S.o $(BUILD)/usr/lib/ulx.c.o
 BIN := $(BUILD)/bin
-PROGS := init uart ticker
+PROGS := init uart ticker lapic probe
 PROG_SRC := init=usr/init/init.c uart=usr/drivers/uart/uart.c \
-            ticker=usr/drivers/ticker/ticker.c
+            ticker=usr/drivers/ticker/ticker.c lapic=usr/drivers/lapic/lapic.c \
+            probe=usr/probe/probe.c
 
 .PHONY: all run check clean
 all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso
@@ -75,13 +76,17 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 
 # ---- initrd: userspace drivers, then kernel extensions, then init ----
 
+# Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
-                     $(BIN)/init.elf $(BOLT_OBJ) $(DRIVER_OBJ)
+                     $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/init.elf \
+                     $(BOLT_OBJ) $(DRIVER_OBJ)
 	$(PY) sys/tools/mkinitrd.py $@ \
-	    userdrv:uart=$(BIN)/uart.elf \
-	    userdrv:ticker=$(BIN)/ticker.elf \
+	    userdrv:uart@io=3f8-3ff=$(BIN)/uart.elf \
+	    userdrv:ticker@irq=0=$(BIN)/ticker.elf \
+	    userdrv:lapic@mem=fee00000-fee00fff=$(BIN)/lapic.elf \
 	    bolt:hello=$(BOLT_OBJ) \
 	    driver:cmos-rtc=$(DRIVER_OBJ) \
+	    init:probe=$(BIN)/probe.elf \
 	    init:init=$(BIN)/init.elf
 
 # ---- bootable image: GRUB loads kernel.elf (Multiboot 2) and the initrd ----
@@ -123,6 +128,11 @@ check: all
 	  "\[init\] bolt syscall returned 42" \
 	  "\[ticker\] tick 3" \
 	  "\[init\] ticker finished" \
+	  "unloaded bolt 'hello'" \
+	  "\[init\] after unload, bolt syscall returned -38" \
+	  "\[lapic\] version 0x" \
+	  "general protection in probe" \
+	  "reaped probe" \
 	  "powering off"; do \
 	    if ! grep -q -- "$$pat" $(BUILD)/serial.log; then \
 	      echo "check: missing: $$pat"; fail=1; \

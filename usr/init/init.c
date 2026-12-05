@@ -42,6 +42,13 @@ int main(void)
 
 	/* wait for the ticker driver's "done" */
 	ulx_ipc_recv(ack, sizeof(ack), &who);
-	ulx_puts("[init] ticker finished, shutting down\n");
+	ulx_puts("[init] ticker finished\n");
+
+	/* the ticker unloaded the bolt: its syscall must be gone now */
+	r = ULX_SC1(BOLT_HELLO, 41);
+	ulx_puts("[init] after unload, bolt syscall returned ");
+	ulx_putd(r);
+	ulx_puts("\n");
+	ulx_puts("[init] shutting down\n");
 	return 0;
 }

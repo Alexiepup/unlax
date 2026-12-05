@@ -19,6 +19,12 @@ int main(void)
 		ulx_puts("\n");
 	}
 
+	/* the bolt "hello" is no longer needed: unload it; init will see
+	 * its syscall disappear */
+	ulx_puts("[ticker] unloading bolt 'hello'\n");
+	if (ulx_module_unload("hello") < 0)
+		ulx_puts("[ticker] unload failed\n");
+
 	/* tell init we are done, so it does not power the machine off first */
 	long init = ulx_svc_lookup("init");
 	if (init >= 0)

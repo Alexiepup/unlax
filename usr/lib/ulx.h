@@ -87,7 +87,19 @@ static inline long ulx_irq_enable(unsigned irq)
 	return ULX_SC1(SYS_IRQ_ENABLE, irq);
 }
 
-/* ---- port I/O: only legal in driver processes (IOPL 3) ---- */
+/* Map granted device memory; returns the user address or a negative error. */
+static inline long ulx_mmio_map(uint64_t phys, size_t len)
+{
+	return ULX_SC2(SYS_MMIO_MAP, phys, len);
+}
+
+/* Unload a bolt or driver by name (drivers only). */
+static inline long ulx_module_unload(const char *name)
+{
+	return ULX_SC1(SYS_MODULE_UNLOAD, name);
+}
+
+/* ---- port I/O: allowed only for ports the boot manifest grants ---- */
 
 static inline void ulx_outb(uint16_t port, uint8_t v)
 {
@@ -106,5 +118,7 @@ static inline uint8_t ulx_inb(uint16_t port)
 size_t ulx_strlen(const char *s);
 void ulx_puts(const char *s);
 void ulx_putu(uint64_t v);
+void ulx_putd(int64_t v);
+void ulx_puthex(uint64_t v);
 
 #endif /* ULX_USR_H */

@@ -2,13 +2,12 @@
 /*
  * sys_net.c - AF_UNIX stream and datagram sockets, in kernel memory.
  *
- * Each socket object is one slot of a table shared by the whole system, and
- * its descriptor is SOCK_FD_BASE plus the slot.  close(2) belongs to vfs.c,
- * which does not know these descriptors, so a socket is never freed.  Each
- * socket has one page of receive buffer.  No call blocks: a send to a full
- * buffer or a receive from an empty one returns -EAGAIN.  Internet families
- * need a network driver and a TCP/IP stack, which do not exist, so they get
- * -EAFNOSUPPORT.
+ * Each socket object is one slot of a table shared by the whole system.  A
+ * descriptor names its slot through the fd table (vfs.c), and the last close
+ * frees the slot (lx_sock_free).  Each socket has one page of receive buffer,
+ * kept when its slot is reused.  No call blocks: a send to a full buffer or a
+ * receive from an empty one returns -EAGAIN.  Internet families need a network
+ * driver and a TCP/IP stack, which do not exist, so they get -EAFNOSUPPORT.
  */
 #include "linux.h"
 
@@ -83,7 +82,6 @@
 #define MSG_NOSIGNAL 0x4000
 #define MSG_KNOWN (MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT | MSG_WAITALL | MSG_NOSIGNAL)
 
-#define SOCK_FD_BASE 256
 #define SOCK_SLOTS   32
 #define SOCK_BUF     4096
 #define SOCK_BACKLOG 8
@@ -111,13 +109,14 @@ struct dgram_hdr {
 	int32_t sender;                 /* slot, or -1 */
 };
 
+/* The socket a descriptor names, or NULL. */
 static struct sock *sock_at(long fd)
 {
-	long i = fd - SOCK_FD_BASE;
+	struct lx_file *f = lx_fd_get_kind(fd, LXK_SOCKET);
 
-	if (i < 0 || i >= SOCK_SLOTS || !socks[i].used)
+	if (!f || !socks[f->ref].used)
 		return NULL;
-	return &socks[i];
+	return &socks[f->ref];
 }
 
 static int slot_of(struct sock *s)
@@ -132,7 +131,12 @@ static struct sock *sock_new(int type)
 
 		if (s->used)
 			continue;
-		memset(s, 0, sizeof *s);
+		{
+			uint8_t *rx = s->rx;
+
+			memset(s, 0, sizeof *s);
+			s->rx = rx;
+		}
 		s->used = 1;
 		s->type = type;
 		s->peer = -1;
@@ -203,6 +207,7 @@ static void ring_put(struct sock *s, const void *src, uint32_t n)
 	for (uint32_t i = 0; i < n; i++)
 		s->rx[(s->rx_head + s->rx_used + i) % SOCK_BUF] = ((const uint8_t *)src)[i];
 	s->rx_used += n;
+	lx_wake_events();
 }
 
 /* Copy n bytes starting off bytes into the ring; the ring is not changed. */
@@ -216,6 +221,7 @@ static void ring_drop(struct sock *s, uint32_t n)
 {
 	s->rx_head = (s->rx_head + n) % SOCK_BUF;
 	s->rx_used -= n;
+	lx_wake_events();
 }
 
 static long rx_ready(struct sock *s)
@@ -308,6 +314,49 @@ static long recv_buf(struct sock *s, uint32_t cap, int peek, struct recv_info *r
 	return n;
 }
 
+/* A descriptor for socket s.  The socket(2) flags are the entry's. */
+static long sock_fd(struct sock *s, long type)
+{
+	long fd = lx_fd_add(LXK_SOCKET, (uint64_t)slot_of(s), (type & SOCK_CLOEXEC) != 0);
+
+	if (fd < 0) {
+		s->used = 0;
+		return fd;
+	}
+	lx_fd_get(fd)->nonblock = (type & SOCK_NONBLOCK) != 0;
+	return fd;
+}
+
+/* The last descriptor of a socket is closed: its slot is free.  Its peer, if
+ * the peer still is this socket's, is disconnected, so the peer reads end of
+ * file and cannot send. */
+void lx_sock_free(uint64_t slot)
+{
+	struct sock *s = &socks[slot];
+
+	if (s->peer >= 0 && socks[s->peer].used && socks[s->peer].peer == (int)slot)
+		socks[s->peer].peer = -1;
+	s->used = 0;
+	lx_wake_events();
+}
+
+/* The poll bits of a socket: data or a pending connection to read, and room
+ * in the peer's buffer to write. */
+int lx_sock_poll(uint64_t slot)
+{
+	struct sock *s = &socks[slot];
+	struct sock *peer = s->peer >= 0 ? &socks[s->peer] : NULL;
+	int m = 0;
+
+	if (s->rx_used || s->nbacklog)
+		m |= LX_POLLIN;
+	if (s->type == SOCK_STREAM && s->state == SS_CONNECTED && (!peer || s->shut_rd))
+		m |= LX_POLLIN | LX_POLLHUP;
+	if (s->type == SOCK_DGRAM || (peer && peer->rx_used < SOCK_BUF))
+		m |= LX_POLLOUT;
+	return m;
+}
+
 /* ---- creating, naming and connecting ---- */
 
 SYS(socket)
@@ -326,7 +375,7 @@ SYS(socket)
 	s = sock_new(type & SOCK_TYPE_MASK);
 	if (!s)
 		return -LX_EMFILE;
-	return SOCK_FD_BASE + slot_of(s);
+	return sock_fd(s, type);
 }
 
 SYS(socketpair)
@@ -334,6 +383,7 @@ SYS(socketpair)
 	long domain = a0, type = a1, proto = a2, uv = a3;
 	struct sock *a, *b;
 	int32_t fds[2];
+	long fd0, fd1;
 
 	if (domain != AF_UNIX)
 		return -LX_EAFNOSUPPORT;
@@ -352,8 +402,18 @@ SYS(socketpair)
 	a->peer = slot_of(b);
 	b->peer = slot_of(a);
 	a->state = b->state = SS_CONNECTED;
-	fds[0] = SOCK_FD_BASE + slot_of(a);
-	fds[1] = SOCK_FD_BASE + slot_of(b);
+	fd0 = sock_fd(a, type);
+	if (fd0 < 0) {
+		b->used = 0;
+		return fd0;
+	}
+	fd1 = sock_fd(b, type);
+	if (fd1 < 0) {
+		lx_close(fd0);
+		return fd1;
+	}
+	fds[0] = (int32_t)fd0;
+	fds[1] = (int32_t)fd1;
 	return ulx_user_copy_out((uint64_t)uv, fds, sizeof fds) < 0 ? -LX_EFAULT : 0;
 }
 
@@ -413,6 +473,7 @@ SYS(connect)
 	if (s->type == SOCK_DGRAM) {
 		s->peer = slot_of(t);
 		s->state = SS_CONNECTED;
+		lx_wake_events();
 		return 0;
 	}
 	if (t->state != SS_LISTEN || t->nbacklog == SOCK_BACKLOG)
@@ -427,6 +488,7 @@ SYS(connect)
 	s->peer = slot_of(child);
 	s->state = SS_CONNECTED;
 	t->backlog[t->nbacklog++] = slot_of(child);
+	lx_wake_events();
 	return 0;
 }
 
@@ -450,7 +512,7 @@ SYS(accept4)
 	l->nbacklog--;
 	if (addr_out(a1, a2, &socks[c->peer]) < 0)
 		return -LX_EFAULT;
-	return SOCK_FD_BASE + slot_of(c);
+	return sock_fd(c, flags);
 }
 
 SYS(accept)

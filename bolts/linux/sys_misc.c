@@ -556,6 +556,3 @@ REFUSE(pkey_mprotect, LX_ENOSYS)
 REFUSE(pkey_alloc, LX_ENOSYS)
 REFUSE(pkey_free, LX_ENOSYS)
 
-/* An epoll instance needs a descriptor kind in vfs.c's table, and epoll_ctl
- * and epoll_wait belong to another list; until that exists, none is made. */
-REFUSE(epoll_create1, LX_ENOSYS)

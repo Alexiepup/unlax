@@ -30,7 +30,7 @@ The numbers, registers and `-errno` returns follow the Linux tree's
 | nr  | call            | behaviour here                                         |
 |-----|-----------------|--------------------------------------------------------|
 | 0   | read            | fd 0 gives end of file; file fds read the volume       |
-| 1   | write           | fd 1 and 2 go to the console; other fds `-EBADF`       |
+| 1   | write           | the console for fd 1 and 2; a pipe, eventfd or socket by kind; files `-EBADF` |
 | 2   | open            | read-only, on the volume; see below                    |
 | 3   | close           | frees the descriptor                                   |
 | 4   | stat            | the volume's files; times are zero                     |
@@ -85,9 +85,15 @@ from the volume's root, or, for a descriptor that names an open directory, from
 that directory's path. Each open directory keeps its path in the fd page, in one
 of eight slots of 128 bytes.
 
-Each process's open files are a table of 128 entries in one kernel page, kept
+Each process's descriptors are a table of 128 entries in one kernel page, kept
 in the block that brk and mmap also use (`lx_mm()` in `mode.c`); the directory
-paths share that page. The page is
+paths share that page. An entry has a kind (`enum lx_kind` in `linux.h`): a volume
+file or directory, the console, a pipe end, eventfd, timerfd, epoll, socket, message
+queue, and later inotify, fanotify and batch objects. Reads, writes, close, fstat,
+lseek, fcntl and dup route by kind in `vfs.c`; an object is freed when no entry names
+it. `pipe.c`, `eventfd.c` (eventfd and timerfd) and `epoll.c` hold the other kinds.
+Blocking calls sleep on the object, or on the event key that every change wakes, and
+re-check. The page is
 taken on the first open and is not freed at exit, because a mode has no exit
 hook yet, so each process that opens files leaves one page behind.
 

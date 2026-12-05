@@ -72,7 +72,7 @@ static struct stat_in st_in;
 
 static int fd_open(long fd)
 {
-	return lx_fcntl(fd, F_GETFD, 0) == 0;
+	return lx_fd_get(fd) != NULL;
 }
 
 /* A scratch page of user memory, for calls that go through user copies.

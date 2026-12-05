@@ -200,14 +200,3 @@ REFUSE(lx_timer_gettime, LX_EINVAL)
 REFUSE(lx_timer_getoverrun, LX_EINVAL)
 REFUSE(lx_timer_delete, LX_EINVAL)
 
-/* timerfd: a descriptor kind the fd table does not hold. */
-LX_CALL(lx_timerfd_create)
-{
-	if (!clock_readable(a0))
-		return -LX_EINVAL;
-	return -LX_ENOSYS;
-}
-
-/* No descriptor can be a timerfd, since timerfd_create never succeeds. */
-REFUSE(lx_timerfd_settime, LX_EINVAL)
-REFUSE(lx_timerfd_gettime, LX_EINVAL)

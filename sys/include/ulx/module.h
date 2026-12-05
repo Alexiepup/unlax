@@ -191,4 +191,22 @@ uint64_t ulx_proc_fs_base(void);
 uint64_t *ulx_proc_state(void);
 __noreturn void ulx_proc_exit(int status);
 
+/* Threads.  ulx_proc_clone makes a thread from the system call in progress:
+ * it resumes at the same instruction with rax 0, rsp child_sp and FS base
+ * tls, and shares the caller's address space.  It returns the new pid, or a
+ * negative error.  ulx_proc_end_sharers makes every other thread of the
+ * caller's address space stop for good (exit_group).
+ *
+ * ulx_proc_wait blocks the caller on (address space, va) until ulx_proc_wake
+ * names the same key, or until the tick count reaches deadline (0: never).
+ * It returns 1 when woken and 0 when the deadline passed.  The caller checks
+ * its condition before calling, and no other process runs in between.
+ * ulx_ticks counts timer ticks (100 per second) since boot. */
+int      ulx_proc_clone(uint64_t child_sp, uint64_t tls);
+void     ulx_proc_end_sharers(int status);
+int      ulx_proc_wait(uint64_t va, uint64_t deadline);
+int      ulx_proc_wake(uint64_t va, int max);
+void     ulx_proc_yield(void);
+uint64_t ulx_ticks(void);
+
 #endif /* ULX_MODULE_H */

@@ -43,6 +43,19 @@ static struct proc *pick_next(void)
 	return NULL;
 }
 
+/* Is another process (threads share an address space) still using cr3?
+ * A zombie counts: its address space is freed only when the last one goes. */
+static bool cr3_shared(const struct proc *z)
+{
+	for (int i = 0; i < MAX_PROCS; i++) {
+		const struct proc *p = &procs[i];
+
+		if (p != z && p->state != PROC_UNUSED && p->cr3 == z->cr3)
+			return true;
+	}
+	return false;
+}
+
 static void reap(struct proc *z)
 {
 	char name[32];
@@ -52,9 +65,11 @@ static void reap(struct proc *z)
 	if (iomap_owner == z)
 		iomap_owner = NULL;
 	svc_drop_pid(z->pid);
-	if (read_cr3() == z->cr3)
-		vm_switch(vm_kernel_pml4());   /* never free the table we run on */
-	vm_destroy(z->cr3);
+	if (!cr3_shared(z)) {
+		if (read_cr3() == z->cr3)
+			vm_switch(vm_kernel_pml4());   /* never free the table we run on */
+		vm_destroy(z->cr3);
+	}
 	for (unsigned i = 0; i < KSTACK_PAGES; i++)
 		pmm_free(z->kstack_pa + i * PAGE_SIZE);
 	memset(z, 0, sizeof(*z));
@@ -121,10 +136,128 @@ void sched_yield(void)
 	sched_switch();
 }
 
+uint64_t sched_ticks;             /* PIT ticks since boot, 100 Hz */
+
 void sched_tick(void)
 {
+	sched_ticks++;
+	for (int i = 0; i < MAX_PROCS; i++) {
+		struct proc *p = &procs[i];
+
+		if (p->state == PROC_BLOCKED && p->why == BLOCK_WAIT &&
+		    p->wait_deadline && sched_ticks >= p->wait_deadline) {
+			p->wait_expired = true;
+			p->state = PROC_RUNNABLE;
+		}
+	}
 	if (cur_proc)
 		sched_switch();
+}
+
+/* Block the caller until proc_wake_key() names the same address in the same
+ * address space, or until the tick count reaches deadline (0: no limit).
+ * Returns 1 when woken, 0 when the deadline passed.  The caller must have
+ * checked its condition first.  The kernel does not reschedule between the
+ * caller's check and this call (interrupts are off in a system call and
+ * nothing else runs), so no wake can slip in between them. */
+int proc_wait(uint64_t va, uint64_t deadline)
+{
+	int woken;
+
+	if (!cur_proc)
+		return 0;
+	cur_proc->wait_va = va;
+	cur_proc->wait_deadline = deadline;
+	cur_proc->wait_expired = false;
+	proc_block(BLOCK_WAIT);
+	woken = !cur_proc->wait_expired;
+	cur_proc->wait_va = 0;
+	cur_proc->wait_deadline = 0;
+	cur_proc->wait_expired = false;
+	return woken;
+}
+
+int proc_wake_key(uint64_t va, int max)
+{
+	int n = 0;
+
+	for (int i = 0; i < MAX_PROCS && n < max; i++) {
+		struct proc *p = &procs[i];
+
+		if (p->state == PROC_BLOCKED && p->why == BLOCK_WAIT &&
+		    p->cr3 == cur_proc->cr3 && p->wait_va == va) {
+			p->state = PROC_RUNNABLE;
+			n++;
+		}
+	}
+	return n;
+}
+
+/* A thread: a new process that shares the caller's address space and
+ * capabilities and continues the caller's current system call.  Its
+ * registers are the caller's, except that rax is 0 (the return value of
+ * clone for the child), rsp is child_sp and the FS base is tls. */
+int proc_clone_thread(uint64_t child_sp, uint64_t tls)
+{
+	struct trap_frame *parent = trap_syscall_frame();
+	struct proc *c = NULL;
+	struct trap_frame *tf;
+	uint64_t *ret, kpa;
+
+	if (!parent || !cur_proc)
+		return ULX_ENOSYS;
+	if (child_sp >= USER_LIMIT || tls >= USER_LIMIT)
+		return ULX_EINVAL;
+	for (int i = 0; i < MAX_PROCS; i++) {
+		if (procs[i].state == PROC_UNUSED) {
+			c = &procs[i];
+			break;
+		}
+	}
+	if (!c)
+		return ULX_ENOMEM;
+	kpa = pmm_alloc_contig(KSTACK_PAGES);
+	if (!kpa)
+		return ULX_ENOMEM;
+
+	/* The FPU registers still hold the caller's state; save them so the
+	 * copy below is current. */
+	fpu_save(cur_proc->fpu);
+	*c = *cur_proc;                       /* capabilities, mode, state, FPU */
+	c->pid = (int)(c - procs) + 1;
+	c->state = PROC_RUNNABLE;
+	c->why = BLOCK_NONE;
+	c->exit_status = 0;
+	c->q_head = c->q_count = 0;
+	c->kstack_pa = kpa;
+	c->kstack_top = (uint64_t)(uintptr_t)PHYS_TO_VIRT(kpa) + KSTACK_PAGES * PAGE_SIZE;
+	c->fs_base = tls;
+
+	tf = (struct trap_frame *)(c->kstack_top - sizeof(*tf));
+	*tf = *parent;
+	tf->rax = 0;
+	tf->rsp = child_sp;
+	ret = (uint64_t *)tf - 1;
+	ret[0] = (uint64_t)(uintptr_t)intr_return;
+	memset(ret - 6, 0, 6 * sizeof(uint64_t));
+	c->ksp = (uint64_t)(uintptr_t)(ret - 6);
+	return c->pid;
+}
+
+/* exit_group: every other process in the caller's address space becomes a
+ * zombie, so it is never scheduled again.  The caller then exits normally. */
+void proc_end_sharers(int status)
+{
+	for (int i = 0; i < MAX_PROCS; i++) {
+		struct proc *p = &procs[i];
+
+		if (p == cur_proc || p->state == PROC_UNUSED || p->state == PROC_ZOMBIE)
+			continue;
+		if (p->cr3 == cur_proc->cr3) {
+			p->exit_status = status;
+			p->state = PROC_ZOMBIE;
+		}
+	}
 }
 
 /* Wait with interrupts on until some interrupt makes a process runnable. */

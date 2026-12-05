@@ -29,6 +29,14 @@ static void dump_frame(const struct trap_frame *tf)
 		(void *)read_cr2());
 }
 
+/* The frame of the system call being handled, for ulx_proc_clone(). */
+static struct trap_frame *syscall_frame;
+
+struct trap_frame *trap_syscall_frame(void)
+{
+	return syscall_frame;
+}
+
 void isr_dispatch(struct trap_frame *tf)
 {
 	unsigned v = (unsigned)tf->vector;
@@ -36,19 +44,24 @@ void isr_dispatch(struct trap_frame *tf)
 	if (v == ULX_FAST_SYSCALL_VECTOR) {
 		/* the `syscall` instruction: only a process in a compatibility
 		 * mode has a table for it; anyone else gets -ENOSYS */
-		if (cur_proc && cur_proc->compat)
+		if (cur_proc && cur_proc->compat) {
+			syscall_frame = tf;
 			tf->rax = (uint64_t)syscall_dispatch((unsigned)tf->rax,
 							     tf->rdi, tf->rsi, tf->rdx,
 							     tf->r10, tf->r8, tf->r9);
-		else
+			syscall_frame = NULL;
+		} else {
 			tf->rax = (uint64_t)ULX_ENOSYS;
+		}
 		return;
 	}
 
 	if (v == ULX_SYSCALL_VECTOR) {
+		syscall_frame = tf;
 		tf->rax = (uint64_t)syscall_dispatch((unsigned)tf->rax,
 						     tf->rdi, tf->rsi, tf->rdx,
 						     tf->r10, tf->r8, tf->r9);
+		syscall_frame = NULL;
 		return;
 	}
 

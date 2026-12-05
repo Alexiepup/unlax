@@ -217,3 +217,34 @@ __noreturn void ulx_proc_exit(int status)
 {
 	proc_exit(status);
 }
+
+/* Threads.  A thread shares the caller's address space; see proc.c. */
+int ulx_proc_clone(uint64_t child_sp, uint64_t tls)
+{
+	return proc_clone_thread(child_sp, tls);
+}
+
+void ulx_proc_end_sharers(int status)
+{
+	proc_end_sharers(status);
+}
+
+int ulx_proc_wait(uint64_t va, uint64_t deadline)
+{
+	return proc_wait(va, deadline);
+}
+
+int ulx_proc_wake(uint64_t va, int max)
+{
+	return proc_wake_key(va, max);
+}
+
+void ulx_proc_yield(void)
+{
+	sched_yield();
+}
+
+uint64_t ulx_ticks(void)
+{
+	return sched_ticks;
+}

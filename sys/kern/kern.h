@@ -97,6 +97,7 @@ enum block_reason {
 	BLOCK_NONE = 0,
 	BLOCK_IPC_RECV,
 	BLOCK_IRQ,
+	BLOCK_WAIT,          /* keyed wait: proc_wait() / proc_wake_key() */
 };
 
 struct ipc_msg {
@@ -134,6 +135,12 @@ struct proc {
 
 	struct ipc_msg     queue[IPC_QUEUE_LEN];
 	unsigned           q_head, q_count;
+
+	/* keyed wait (BLOCK_WAIT): the address space and address waited on,
+	 * the tick at which to give up (0: never), and whether it expired */
+	uint64_t           wait_va;
+	uint64_t           wait_deadline;
+	bool               wait_expired;
 };
 
 extern struct proc *cur_proc;
@@ -149,6 +156,14 @@ int  proc_user_live_count(void);
 void sched_start(void);      /* never returns */
 void sched_tick(void);       /* timer: maybe preempt */
 void sched_yield(void);
+extern uint64_t sched_ticks; /* PIT ticks since boot */
+int  proc_clone_thread(uint64_t child_sp, uint64_t tls);
+void proc_end_sharers(int status);
+int  proc_wait(uint64_t va, uint64_t deadline);     /* 1 woken, 0 expired */
+int  proc_wake_key(uint64_t va, int max);           /* returns the count */
+
+struct trap_frame;
+struct trap_frame *trap_syscall_frame(void);   /* trap.c: the current syscall */
 
 /* ---- IPC (ipc.c) ---- */
 int  ipc_send(int dst_pid, const void *buf, size_t len);

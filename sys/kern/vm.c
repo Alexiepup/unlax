@@ -15,6 +15,7 @@
  * the kernel only touches physical memory through the direct map.
  */
 #include <ulx/kernel.h>
+#include "kern.h"
 #include <ulx/arch.h>
 
 #define PTE_P    (1ULL << 0)
@@ -75,6 +76,23 @@ int vm_map(uint64_t pml4_pa, uint64_t virt, uint64_t phys, uint64_t flags)
 	pt[PT_IDX(virt)] = (phys & PTE_ADDR) | PTE_P | flags;
 	__asm__ volatile("invlpg (%0)" : : "r"(virt) : "memory");
 	return 0;
+}
+
+/* Physical address backing `virt`, or 0 if it is not mapped. */
+uint64_t vm_translate(uint64_t pml4_pa, uint64_t virt)
+{
+	uint64_t *level = table(pml4_pa);
+	uint64_t idx[3] = { PML4_IDX(virt), PDPT_IDX(virt), PD_IDX(virt) };
+
+	for (int i = 0; i < 3; i++) {
+		uint64_t e = level[idx[i]];
+		if (!(e & PTE_P) || (e & PTE_PS))
+			return 0;
+		level = table(e & PTE_ADDR);
+	}
+	if (!(level[PT_IDX(virt)] & PTE_P))
+		return 0;
+	return (level[PT_IDX(virt)] & PTE_ADDR) | (virt & 0xfff);
 }
 
 uint64_t vm_new_address_space(void)

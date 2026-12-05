@@ -1,45 +1,59 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* multiboot.h - the subset of the Multiboot 1 specification we use. */
+/*
+ * multiboot.h - the subset of the Multiboot 2 specification we use.
+ *
+ * Multiboot 2 lets a 64-bit ELF kernel be loaded by GRUB.  The loader
+ * enters us in 32-bit protected mode with eax = MB2_BOOTLOADER_MAGIC and
+ * ebx = physical address of the boot information structure (a list of
+ * tags, each 8-byte aligned).
+ */
 #ifndef ULX_MULTIBOOT_H
 #define ULX_MULTIBOOT_H
 
 #include <stdint.h>
 
-#define MB_HEADER_MAGIC   0x1BADB002u
-#define MB_HEADER_FLAGS   0x00000003u   /* page-align modules, give mem info */
-#define MB_BOOTLOADER_MAGIC 0x2BADB002u
+#define MB2_HEADER_MAGIC      0xe85250d6u
+#define MB2_ARCH_I386         0u
+#define MB2_BOOTLOADER_MAGIC  0x36d76289u
 
-#define MB_INFO_MEM       (1u << 0)
-#define MB_INFO_MODS      (1u << 3)
-#define MB_INFO_MMAP      (1u << 6)
+#define MB2_TAG_END           0
+#define MB2_TAG_MODULE        3
+#define MB2_TAG_MMAP          6
 
-struct mb_info {
-	uint32_t flags;
-	uint32_t mem_lower;
-	uint32_t mem_upper;
-	uint32_t boot_device;
-	uint32_t cmdline;
-	uint32_t mods_count;
-	uint32_t mods_addr;
-	uint32_t syms[4];
-	uint32_t mmap_length;
-	uint32_t mmap_addr;
+#define MB2_MMAP_AVAILABLE    1
+
+struct mb2_info {
+	uint32_t total_size;
+	uint32_t reserved;
+	/* tags follow */
 } __attribute__((packed));
 
-struct mb_module {
+struct mb2_tag {
+	uint32_t type;
+	uint32_t size;          /* includes this header */
+} __attribute__((packed));
+
+struct mb2_tag_module {
+	uint32_t type;
+	uint32_t size;
 	uint32_t mod_start;
 	uint32_t mod_end;
-	uint32_t string;
+	/* cmdline follows, NUL-terminated */
+} __attribute__((packed));
+
+struct mb2_tag_mmap {
+	uint32_t type;
+	uint32_t size;
+	uint32_t entry_size;
+	uint32_t entry_version;
+	/* entries follow */
+} __attribute__((packed));
+
+struct mb2_mmap_entry {
+	uint64_t base_addr;
+	uint64_t length;
+	uint32_t type;
 	uint32_t reserved;
 } __attribute__((packed));
-
-struct mb_mmap_entry {
-	uint32_t size;         /* size of this entry, excluding this field */
-	uint64_t addr;
-	uint64_t len;
-	uint32_t type;         /* 1 = available RAM */
-} __attribute__((packed));
-
-#define MB_MMAP_AVAILABLE 1
 
 #endif /* ULX_MULTIBOOT_H */

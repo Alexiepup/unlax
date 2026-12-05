@@ -9,7 +9,7 @@
  * touch it.
  */
 #include <ulx/kernel.h>
-#include <ulx/multiboot.h>
+#include "kern.h"
 
 #define PMM_FRAMES  (DIRECT_LIMIT / PAGE_SIZE)     /* 1,048,576 frames */
 
@@ -44,37 +44,39 @@ static void mark_range(uint64_t start, uint64_t end, int used)
 		mark(f, used);
 }
 
+/* Reserve every frame that touches [start, end): rounds outward. */
 void pmm_reserve(uint64_t start, uint64_t end)
 {
-	mark_range(start, end, 1);
+	uint64_t f0 = ALIGN_DOWN(start, PAGE_SIZE) / PAGE_SIZE;
+	uint64_t f1 = ALIGN_UP(end, PAGE_SIZE) / PAGE_SIZE;
+
+	for (uint64_t f = f0; f < f1; f++)
+		mark(f, 1);
 }
 
-void pmm_init(const struct mb_info *mbi)
+static void free_range(uint64_t base, uint64_t len)
+{
+	if (base >= DIRECT_LIMIT)
+		return;
+	if (base + len > DIRECT_LIMIT)
+		len = DIRECT_LIMIT - base;
+	mark_range(base, base + len, 0);
+}
+
+void pmm_init(void)
 {
 	/* start with everything reserved */
 	memset(bitmap, 0xff, sizeof(bitmap));
 	free_frames = 0;
 
-	if (!(mbi->flags & MB_INFO_MMAP))
-		panic("bootloader gave no memory map");
-
-	const uint8_t *p = PHYS_TO_VIRT(mbi->mmap_addr);
-	const uint8_t *end = p + mbi->mmap_length;
-
-	while (p < end) {
-		const struct mb_mmap_entry *e = (const void *)p;
-		if (e->type == MB_MMAP_AVAILABLE && e->addr < DIRECT_LIMIT)
-			mark_range(e->addr, e->addr + e->len, 0);
-		p += e->size + sizeof(e->size);
-	}
+	boot_each_available_range(free_range);
 
 	/* the first 2 MiB hold firmware data, the boot code and the kernel
 	 * image; keep all of it out of the pool */
 	pmm_reserve(0, (uint64_t)(uintptr_t)__kernel_end);
 	pmm_reserve(0, 0x200000);
-	kinfo("pmm: %lu MiB free of %lu MiB\n",
-	      (unsigned long)(free_frames * PAGE_SIZE >> 20),
-	      (unsigned long)(DIRECT_LIMIT >> 20));
+	kinfo("pmm: %lu MiB free\n",
+	      (unsigned long)(free_frames * PAGE_SIZE >> 20));
 }
 
 uint64_t pmm_alloc(void)
@@ -89,6 +91,27 @@ uint64_t pmm_alloc(void)
 			mark(f, 1);
 			hint = f + 1;
 			return (uint64_t)f * PAGE_SIZE;
+		}
+	}
+	return 0;
+}
+
+/* n physically contiguous frames; returns the first, or 0. */
+uint64_t pmm_alloc_contig(size_t n)
+{
+	size_t run = 0, start = 0;
+
+	for (size_t f = 0; f < PMM_FRAMES; f++) {
+		if (bitmap[f / 64] & (1ULL << (f % 64))) {
+			run = 0;
+			continue;
+		}
+		if (run == 0)
+			start = f;
+		if (++run == n) {
+			for (size_t i = start; i < start + n; i++)
+				mark(i, 1);
+			return (uint64_t)start * PAGE_SIZE;
 		}
 	}
 	return 0;

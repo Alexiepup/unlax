@@ -2,7 +2,7 @@
 /*
  * linker.ld - kernel image layout.
  *
- * The boot code (.boot.*, .bootbss, .multiboot) runs from low physical
+ * The boot code (.boot.*, .bootbss, .multiboot2) runs from low physical
  * memory at 1 MiB.  The kernel proper is linked at KERNEL_BASE + 2 MiB
  * but loaded at physical 2 MiB; the page tables in boot.S map the
  * 0xffffffff80000000 window onto physical 0..1 GiB.
@@ -17,8 +17,12 @@ SECTIONS
 	. = 0x100000;
 
 	.boot : {
-		KEEP(*(.multiboot))
+		KEEP(*(.multiboot2))
 		*(.boot.text)
+	}
+
+	. = ALIGN(4096);
+	.boot.data : {
 		*(.boot.data)
 	}
 
@@ -37,7 +41,7 @@ SECTIONS
 	.rodata : AT(ADDR(.rodata) - KBASE) {
 		*(.rodata .rodata.*)
 		/* kernel symbol table entries (see kern/ksyms.c) */
-		. = ALIGN(8);
+		. = ALIGN(16);             /* the .ksyms input section is 16-aligned */
 		__ksyms_start = .;
 		KEEP(*(.ksyms))
 		__ksyms_end = .;

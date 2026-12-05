@@ -35,7 +35,7 @@ static void set_tss_descriptor(uint64_t base, uint32_t limit)
 	lo |= limit & 0xffff;
 	lo |= (base & 0xffffffULL) << 16;
 	lo |= 0x89ULL << 40;              /* present, DPL 0, 64-bit TSS (avail) */
-	lo |= ((limit >> 16) & 0xf) << 48;
+	lo |= ((uint64_t)((limit >> 16) & 0xf)) << 48;
 	lo |= ((base >> 24) & 0xff) << 56;
 	hi  = base >> 32;
 	gdt[5] = lo;

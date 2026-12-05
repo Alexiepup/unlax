@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * boot.S - entry point from a Multiboot loader (QEMU -kernel, GRUB).
+ * boot.S - entry point from a Multiboot 2 loader (GRUB).
  *
- * The loader leaves us in 32-bit protected mode with paging off and
- * %ebx pointing at the Multiboot info structure.  This file:
+ * The loader (GRUB, multiboot2) leaves us in 32-bit protected mode with
+ * paging off, %eax = 0x36d76289 and %ebx = the boot information pointer.  This file:
  *
  *   1. builds boot page tables: low 4 GiB identity-mapped, the same 4 GiB
  *      at 0xffff800000000000 (direct map), and the kernel image at
@@ -15,15 +15,22 @@
  * is reachable through the identity map while this code runs.
  */
 
-#define BOOT_MAGIC_MB1   0x1BADB002
-#define BOOT_FLAGS_MB1   0x00000003          /* page-align + memory map */
+#define MB2_MAGIC        0xe85250d6
+#define MB2_ARCH_I386    0
 
-	/* Multiboot 1 header: must sit in the first 8 KiB of the image. */
-	.section .multiboot, "a"
-	.align 4
-	.long BOOT_MAGIC_MB1
-	.long BOOT_FLAGS_MB1
-	.long -(BOOT_MAGIC_MB1 + BOOT_FLAGS_MB1)
+	/* Multiboot 2 header: must sit in the first 32 KiB of the image. */
+	.section .multiboot2, "a"
+	.align 8
+mb2_header_start:
+	.long MB2_MAGIC
+	.long MB2_ARCH_I386
+	.long mb2_header_end - mb2_header_start
+	.long -(MB2_MAGIC + MB2_ARCH_I386 + (mb2_header_end - mb2_header_start))
+	/* end tag */
+	.short 0
+	.short 0
+	.long 8
+mb2_header_end:
 
 	/* ---- 32-bit entry ---- */
 	.section .boot.text, "ax"

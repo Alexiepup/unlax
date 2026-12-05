@@ -118,4 +118,14 @@ switch_context:
 	popq %rbp
 	ret
 
+/*
+ * void call_on_stack(void *stack_top, void (*fn)(void))
+ * Moves %rsp to a new stack and calls fn there.  fn must not return.
+ */
+	.global call_on_stack
+call_on_stack:
+	movq %rdi, %rsp
+	callq *%rsi
+	ud2
+
 	.section .note.GNU-stack, "", @progbits

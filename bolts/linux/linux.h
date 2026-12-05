@@ -90,6 +90,7 @@ long lx_rt_sigprocmask(long how, long set, long oset, long sigsetsize);
 /* process.c */
 long lx_arch_prctl(long code, long addr);
 long lx_uname(long uaddr);
+long lx_getrandom(long uaddr, long len, long flags);
 long lx_prctl(long option);
 long lx_prlimit64(long resource, long uold);
 

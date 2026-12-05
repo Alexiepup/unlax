@@ -31,6 +31,7 @@
 #define NR_sched_setaffinity 203
 #define NR_sched_setscheduler 144
 #define NR_prctl         157
+#define NR_getrandom     318
 #define NR_fallocate     285
 #define NR_prlimit64     302
 #define NR_pread64        17
@@ -119,6 +120,7 @@ static long linux_syscall(long nr, long a0, long a1, long a2,
 	case NR_madvise:        return lx_madvise(a0, a1, a2);
 	case NR_prctl:          return lx_prctl(a0);
 	case NR_prlimit64:      return lx_prlimit64(a1, a3);
+	case NR_getrandom:      return lx_getrandom(a0, a1, a2);
 	/* The mode runs as root, on the one CPU, at one priority. */
 	case NR_getuid:
 	case NR_getgid:

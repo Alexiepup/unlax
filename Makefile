@@ -187,6 +187,12 @@ $(LINUX_DYNAMIC_BIN): examples/linux/dynamic.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -no-pie -O2 -Wall -o $@ $<
 
+# getrandom: the kernel's generator, checked from a program.
+LINUX_RANDOM_BIN := $(BIN)/linux-random.elf
+$(LINUX_RANDOM_BIN): examples/linux/random.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
+
 # POSIX threads: mutexes, condition variables, joins, shared memory and files.
 LINUX_THREADS_BIN := $(BIN)/linux-threads.elf
 $(LINUX_THREADS_BIN): examples/linux/threads.c
@@ -227,7 +233,7 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 # Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
-                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(LINUX_DYNAMIC_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
+                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(LINUX_DYNAMIC_BIN) $(LINUX_RANDOM_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
                      $(LINUX_BOLT_OBJ) $(THREADS_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
                      $(LAXCHECK_OBJ) \
                      $(if $(LUA_SRC),$(LUA_BIN))
@@ -251,6 +257,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    init:linux-volume@compat=linux=$(LINUX_VOLUME_BIN) \
 	    init:linux-threads@compat=linux=$(LINUX_THREADS_BIN) \
 	    init:linux-dynamic@compat=linux=$(LINUX_DYNAMIC_BIN) \
+	    init:linux-random@compat=linux=$(LINUX_RANDOM_BIN) \
 	    $(if $(LUA_SRC),init:linux-lua@compat=linux=$(LUA_BIN)) \
 	    init:init=$(BIN)/init.elf
 
@@ -268,7 +275,7 @@ $(BUILD)/unlax.iso: $(BUILD)/kernel.elf $(BUILD)/initrd.img sys/grub/grub.cfg
 
 # ---- running ----
 
-QEMU_ARGS := -m 128M -no-reboot -display none \
+QEMU_ARGS := -cpu max -m 128M -no-reboot -display none \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
              -drive file=$(DISK),format=raw,if=none,id=disk0 \
              -device nvme,serial=unlax0,drive=disk0 \
@@ -374,6 +381,13 @@ check: all
 	  "started linux-dynamic (pid [0-9]*, compat linux)" \
 	  "dynamic: hello from a dynamically linked program (39 bytes)" \
 	  "linux-dynamic (pid [0-9]*) exited with status 0" \
+	  "started linux-random (pid [0-9]*, compat linux)" \
+	  "random: getrandom returned 32 bytes ok" \
+	  "random: two draws differ ok" \
+	  "random: bits are not constant ok" \
+	  "random: all checks passed" \
+	  "linux-random (pid [0-9]*) exited with status 0" \
+	  "random: seeded from RDSEED" \
 	  $(LUA_CHECK) \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \

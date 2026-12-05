@@ -91,3 +91,29 @@ long lx_prlimit64(long resource, long uold)
 		return -LX_EFAULT;
 	return 0;
 }
+
+/* getrandom: bytes from the kernel's generator (sys/kern/random.c).  The
+ * flags GRND_NONBLOCK and GRND_RANDOM have no effect: the generator never
+ * blocks, and it does not distinguish a pool from a stream. */
+#define GRND_NONBLOCK 0x1
+#define GRND_RANDOM   0x2
+
+long lx_getrandom(long uaddr, long len, long flags)
+{
+	uint8_t buf[256];
+	long done = 0;
+
+	if (len < 0 || (flags & ~(GRND_NONBLOCK | GRND_RANDOM)))
+		return -LX_EINVAL;
+	while (done < len) {
+		size_t n = (size_t)(len - done) < sizeof(buf)
+			   ? (size_t)(len - done) : sizeof(buf);
+
+		ulx_random_bytes(buf, n);
+		if (ulx_user_copy_out((uint64_t)uaddr + (uint64_t)done, buf, n) < 0)
+			return done ? done : -LX_EFAULT;
+		done += (long)n;
+	}
+	memset(buf, 0, sizeof(buf));
+	return done;
+}

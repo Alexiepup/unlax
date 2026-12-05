@@ -11,6 +11,10 @@
 
 int main(void)
 {
+	char go[8];
+	int from = -1;
+
+	ulx_svc_register("ticker");
 	ulx_irq_enable(0);
 	for (unsigned i = 1; i <= 3; i++) {
 		ulx_irq_wait(0);
@@ -18,6 +22,10 @@ int main(void)
 		ulx_putu(i);
 		ulx_puts("\n");
 	}
+
+	/* wait for init's go-ahead: it has made its call to the bolt, so the
+	 * bolt may be taken away now */
+	ulx_ipc_recv(go, sizeof(go), &from);
 
 	/* the bolt "hello" is no longer needed: unload it; init will see
 	 * its syscall disappear */

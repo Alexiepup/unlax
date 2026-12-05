@@ -40,6 +40,21 @@ int main(void)
 	ulx_putu((uint64_t)r);
 	ulx_puts("\n");
 
+	/* Our call is done: tell the ticker it may take the bolt away now.
+	 * (Without this it could unload first, depending on the scheduling.) */
+	{
+		long ticker = -1;
+
+		for (int i = 0; i < 1000 && ticker < 0; i++) {
+			ticker = ulx_svc_lookup("ticker");
+			if (ticker < 0)
+				ulx_yield();
+		}
+		if (ticker < 0)
+			return 1;
+		ulx_ipc_send((int)ticker, "go", 2);
+	}
+
 	/* wait for the ticker driver's "done" */
 	ulx_ipc_recv(ack, sizeof(ack), &who);
 	ulx_puts("[init] ticker finished\n");

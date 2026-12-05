@@ -49,6 +49,7 @@ Everything else is either a bolt or a userspace program.
       lib/                      freestanding string functions
       bolts/hello/              example bolt: adds syscall 64
       bolts/compat-demo/        example bolt: declares the "demo" compatibility mode
+      bolts/linux/              bolt: declares the "linux" mode (Linux x86_64 ABI)
       drivers/cmos/             example kernel driver: reads the RTC
       grub/grub.cfg             boot menu (Multiboot 2)
       tools/mkinitrd.py        packs the boot archive
@@ -59,6 +60,7 @@ Everything else is either a bolt or a userspace program.
       drivers/lapic/            userspace driver that maps device memory (LAPIC)
       probe/                    program with no grants; the kernel stops it on a port access
       compat/                   program that runs under the "demo" compatibility mode
+      linux/                    Linux x86_64 program, no libc; runs under "linux"
       init/                     first ordinary program
 
 ## Build and run
@@ -107,6 +109,33 @@ is running in one of its modes (`ULX_EBUSY`).
 In that mode, `getpid` is refused by the core table, the numbers `0x10` to
 `0x12` mean write, getpid and exit, and a data page appears at `0x500000`.
 
+## Linux compatibility
+
+`bolts/linux` declares the `linux` mode. A program built for the Linux x86_64
+ABI enters the kernel with the `syscall` instruction, which the kernel
+handles with its own entry stub (`syscall_entry` in `arch/x86_64/isr.S`).
+Only a process in a compatibility mode has a table for that instruction;
+any other process gets `-ENOSYS`.
+
+The ABI (numbers, registers, `-errno` returns) follows the Linux tree's
+`arch/x86/entry/syscalls/syscall_64.tbl`. The calls implemented so far are:
+
+| nr  | call         | behaviour here                                  |
+|-----|--------------|-------------------------------------------------|
+| 0   | read         | fd 0 gives end of file; other fds `-EBADF`      |
+| 1   | write        | fd 1 and 2 go to the console; other fds `-EBADF` |
+| 39  | getpid       | the process's pid                               |
+| 60  | exit         | ends the process                                |
+| 63  | uname        | sysname `Linux`, machine `x86_64`               |
+| 231 | exit_group   | ends the process                                |
+
+Every other number returns `-ENOSYS`. `usr/linux/hello.c` is a freestanding
+program that calls these directly, with no libc. It is the test.
+
+Not done: `mmap`, `brk`, `arch_prctl` and the rest a libc needs at start-up,
+so a static glibc or musl binary will not run yet. Dynamic linking is not
+supported; the image must be a static ET_EXEC.
+
 ## Design notes and known limits
 
 - **Modules are relocatable ELF objects** (ET_REL), loaded at boot from the
@@ -133,6 +162,8 @@ In that mode, `getpid` is refused by the core table, the numbers `0x10` to
   full, so the sender decides what to do.
 - **Device memory is uncached and never freed.** `mmio_map` maps the frames
   with cache-disable and marks them so teardown does not return them to RAM.
+- **The Linux mode covers six calls.** A real libc needs more (see above),
+  and nothing is done about signals, threads or files.
 - **Compatibility modes are fixed at boot.** Only the manifest selects one,
   and a mode has no hook for process exit or for a fault. A mode that
   misbehaves can break its own process, but the kernel still checks every

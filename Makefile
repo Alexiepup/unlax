@@ -141,6 +141,13 @@ $(LINUX_BOLT_OBJ): $(patsubst bolts/%.c,$(BUILD)/bolts/%.c.o,$(LINUX_BOLT_SRC))
 	@mkdir -p $(dir $@)
 	$(LD) -r -o $@ $^
 
+# The threads bolt (bolts/threads) extends the linux mode.  Several sources.
+THREADS_BOLT_SRC := $(wildcard bolts/threads/*.c)
+THREADS_BOLT_OBJ := $(BUILD)/bolts/threads.o
+$(THREADS_BOLT_OBJ): $(patsubst bolts/%.c,$(BUILD)/bolts/%.c.o,$(THREADS_BOLT_SRC))
+	@mkdir -p $(dir $@)
+	$(LD) -r -o $@ $^
+
 # ---- userspace ----
 
 $(BUILD)/usr/%.c.o: usr/%.c
@@ -205,7 +212,7 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
                      $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
-                     $(LINUX_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
+                     $(LINUX_BOLT_OBJ) $(THREADS_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
                      $(LAXCHECK_OBJ) \
                      $(if $(LUA_SRC),$(LUA_BIN))
 	$(PY) sys/tools/mkinitrd.py $@ \
@@ -215,6 +222,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    bolt:hello=$(BOLT_OBJ) \
 	    bolt:compat-demo=$(COMPAT_BOLT_OBJ) \
 	    bolt:linux-compat=$(LINUX_BOLT_OBJ) \
+	    bolt:threads=$(THREADS_BOLT_OBJ) \
 	    driver:cmos-rtc=$(DRIVER_OBJ) \
 	    driver:nvme=$(NVME_OBJ) \
 	    driver:blockcheck=$(BLOCKCHECK_OBJ) \
@@ -312,6 +320,8 @@ check: all
 	  "compat (pid [0-9]*) exited with status 0" \
 	  "compat mode 'nope' is not loaded" \
 	  "loaded bolt 'linux-compat'" \
+	  "loaded bolt 'threads'" \
+	  "threads: extended mode 'linux' with 13 calls" \
 	  "compat mode 'linux' registered" \
 	  "started linux-hello (pid [0-9]*, compat linux)" \
 	  "hello from a Linux x86_64 binary" \

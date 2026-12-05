@@ -94,9 +94,10 @@ intr_return:
 	iretq
 
 /*
- * The `syscall` instruction entry, for Linux-ABI calls.  The CPU leaves %rsp
- * on the user stack, puts the user rip in %rcx and rflags in %r11, loads CS
- * and SS from STAR and clears IF (SFMASK).  We switch to the thread's kernel
+ * The `syscall` instruction entry.  A process in a compatibility mode makes
+ * its calls this way, and the mode's bolt defines what they mean.  The CPU
+ * leaves %rsp on the user stack, puts the user rip in %rcx and rflags in
+ * %r11, loads CS and SS from STAR and clears IF (SFMASK).  We switch to the thread's kernel
  * stack, build the frame an interrupt would have built, and join isr_common
  * with the pseudo-vector ULX_FAST_SYSCALL_VECTOR.  Interrupts stay off.
  */

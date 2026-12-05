@@ -31,27 +31,40 @@
 #define NR_ioctl         16
 #define NR_writev        20
 #define NR_access        21
+#define NR_nanosleep      35
+#define NR_sched_yield    24
 #define NR_getpid        39
+#define NR_clone         56
 #define NR_exit          60
 #define NR_uname         63
+#define NR_sched_getaffinity 204
 #define NR_arch_prctl   158
+#define NR_gettid       186
+#define NR_futex        202
 #define NR_set_tid_addr 218
 #define NR_getdents64   217
+#define NR_clock_gettime 228
 #define NR_exit_group   231
+#define NR_set_robust_list 273
 #define NR_openat       257
 #define NR_newfstatat   262
 #define NR_faccessat    269
+#define NR_clone3       435
 
+/* The block is made by the first thread of the process to need it, which is
+ * the process's first thread: a thread can only be made by one that has
+ * already asked for it (clone calls lx_mm first). */
 struct lx_mm *lx_mm(void)
 {
 	uint64_t *st = ulx_proc_state();
 
 	if (!st[ST_MM]) {
-		void *p = ulx_alloc_pages(1);
+		struct lx_mm *m = ulx_alloc_pages(1);
 
-		if (!p)
+		if (!m)
 			return NULL;
-		st[ST_MM] = (uint64_t)(uintptr_t)p;
+		m->tgid = ulx_current_pid();
+		st[ST_MM] = (uint64_t)(uintptr_t)m;
 	}
 	return (struct lx_mm *)(uintptr_t)st[ST_MM];
 }
@@ -82,12 +95,20 @@ static long linux_syscall(long nr, long a0, long a1, long a2,
 	case NR_arch_prctl:     return lx_arch_prctl(a0, a1);
 	case NR_rt_sigaction:   return lx_rt_sigaction(a0, a1, a2, a3);
 	case NR_rt_sigprocmask: return lx_rt_sigprocmask(a0, a1, a2, a3);
-	case NR_set_tid_addr:
-	case NR_getpid:         return ulx_current_pid();
+	case NR_clone:          return lx_clone(a0, a1, a2, a3, a4);
+	case NR_clone3:         return lx_clone3(a0, a1);
+	case NR_set_tid_addr:   return lx_set_tid_address(a0);
+	case NR_gettid:         return ulx_current_pid();
+	case NR_getpid:         return lx_getpid();
+	case NR_futex:          return lx_futex(a0, a1, a2, a3, a4, a5);
+	case NR_sched_yield:    return lx_sched_yield();
+	case NR_sched_getaffinity: return lx_sched_getaffinity(a0, a1, a2);
+	case NR_set_robust_list: return lx_set_robust_list(a0, a1);
+	case NR_nanosleep:      return lx_nanosleep(a0, a1);
+	case NR_clock_gettime:  return lx_clock_gettime(a0, a1);
 	case NR_uname:          return lx_uname(a0);
-	case NR_exit:
-	case NR_exit_group:
-		ulx_proc_exit((int)a0);
+	case NR_exit:           return lx_exit(a0);
+	case NR_exit_group:     return lx_exit_group(a0);
 	default:
 		return ULX_ENOSYS;
 	}

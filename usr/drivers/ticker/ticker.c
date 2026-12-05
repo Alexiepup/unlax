@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * ticker.c - a userspace driver that waits on the timer interrupt.
+ *
+ * It sleeps in SYS_IRQ_WAIT, which the kernel wakes on every IRQ 0 (the
+ * 100 Hz PIT).  After three ticks it exits.  It shows that a driver can
+ * handle hardware interrupts without ever running in kernel mode.
+ */
+#include <ulx/abi.h>
+#include "ulx.h"
+
+int main(void)
+{
+	ulx_irq_enable(0);
+	for (unsigned i = 1; i <= 3; i++) {
+		ulx_irq_wait(0);
+		ulx_puts("[ticker] tick ");
+		ulx_putu(i);
+		ulx_puts("\n");
+	}
+
+	/* tell init we are done, so it does not power the machine off first */
+	long init = ulx_svc_lookup("init");
+	if (init >= 0)
+		ulx_ipc_send((int)init, "done", 4);
+	return 0;
+}

@@ -49,7 +49,7 @@ Everything else is either a bolt or a userspace program.
       lib/                      freestanding string functions
       bolts/hello/              example bolt: adds syscall 64
       bolts/compat-demo/        example bolt: declares the "demo" compatibility mode
-      bolts/linux/              bolt: declares the "linux" mode (Linux x86_64 ABI)
+      (../bolts/linux/)         the Linux compatibility bolt, outside the kernel tree
       drivers/cmos/             example kernel driver: reads the RTC
       grub/grub.cfg             boot menu (Multiboot 2)
       tools/mkinitrd.py        packs the boot archive
@@ -60,7 +60,7 @@ Everything else is either a bolt or a userspace program.
       drivers/lapic/            userspace driver that maps device memory (LAPIC)
       probe/                    program with no grants; the kernel stops it on a port access
       compat/                   program that runs under the "demo" compatibility mode
-      linux/                    Linux x86_64 program, no libc; runs under "linux"
+      (../usr/linux/)           Linux-ABI test programs, run under the "linux" mode
       init/                     first ordinary program
 
 ## Build and run
@@ -112,54 +112,10 @@ In that mode, `getpid` is refused by the core table, the numbers `0x10` to
 
 ## Linux compatibility
 
-`bolts/linux` declares the `linux` mode. A program built for the Linux x86_64
-ABI enters the kernel with the `syscall` instruction, which the kernel
-handles with its own entry stub (`syscall_entry` in `arch/x86_64/isr.S`).
-Only a process in a compatibility mode has a table for that instruction;
-any other process gets `-ENOSYS`.
-
-The ABI (numbers, registers, `-errno` returns) follows the Linux tree's
-`arch/x86/entry/syscalls/syscall_64.tbl`. The mode's loader builds the
-start-up stack that a Linux `_start` expects: `argc` (1), `argv[0]`, an empty
-environment, and the auxiliary vector (program headers, page size, entry,
-random bytes). The calls implemented are:
-
-| nr  | call            | behaviour here                                         |
-|-----|-----------------|--------------------------------------------------------|
-| 0   | read            | fd 0 gives end of file; other fds `-EBADF`             |
-| 1   | write           | fd 1 and 2 go to the console; other fds `-EBADF`       |
-| 9   | mmap            | anonymous mappings only, zeroed                        |
-| 10  | mprotect        | accepted; protections are not enforced                 |
-| 11  | munmap          | unmaps and frees the pages                             |
-| 12  | brk             | one heap, growing from `0x10000000000`                 |
-| 13  | rt_sigaction    | accepted; no signal is ever delivered                  |
-| 14  | rt_sigprocmask  | accepted; no signal is ever delivered                  |
-| 16  | ioctl           | `-ENOTTY`: there are no terminals                      |
-| 20  | writev          | as `write`, for each vector                            |
-| 39  | getpid          | the process's pid                                      |
-| 60  | exit            | ends the process                                       |
-| 63  | uname           | sysname `Linux`, machine `x86_64`                      |
-| 158 | arch_prctl      | `ARCH_SET_FS` and `ARCH_GET_FS`; the FS base is saved per process |
-| 218 | set_tid_address | returns the pid                                        |
-| 231 | exit_group      | ends the process                                       |
-
-Every other number returns `-ENOSYS`.
-
-Three test programs run under the mode, and `make check` verifies the output
-of the first two:
-
-- `usr/linux/hello.c`: freestanding, makes raw Linux calls, no libc.
-- `usr/linux/musl-hello.c`: an ordinary C program built statically with
-  `musl-gcc`. It uses `printf`, `malloc`, `uname` and `getpid`, and exits
-  with status 3.
-- `usr/linux/lua-run.c`: runs a script with the Lua 5.5 library, built
-  statically with musl. It is built only when `LUA_SRC` names a Lua source
-  tree (`make check LUA_SRC=/path/to/lua-5.5.1`).
-
-Limits: there are no files, so programs cannot open anything; no signal is
-ever delivered; dynamic linking is not supported (the image must be a static
-ET_EXEC); the manifest cannot pass arguments or environment, so `lua-run` has
-its script compiled in rather than running the `lua` binary with arguments.
+Not in the kernel. The Linux ABI is a bolt in `bolts/linux/`, outside this
+directory; see `bolts/linux/README.md`. The kernel only provides what any
+compatibility mode needs: the `syscall` instruction entry, per-process SSE
+and FS state, and memory helpers for modes.
 
 ## Design notes and known limits
 
@@ -187,8 +143,6 @@ its script compiled in rather than running the `lua` binary with arguments.
   full, so the sender decides what to do.
 - **Device memory is uncached and never freed.** `mmio_map` maps the frames
   with cache-disable and marks them so teardown does not return them to RAM.
-- **The Linux mode has no files, signals or threads.** Its calls are listed
-  above; everything else returns `-ENOSYS`.
 - **User code may use SSE.** The kernel is built without it. SSE state is
   saved per process on every switch, so one process cannot corrupt another's.
 - **Compatibility modes are fixed at boot.** Only the manifest selects one,

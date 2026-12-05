@@ -75,6 +75,20 @@ $(LINUX_MUSL_BIN): usr/linux/musl-hello.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
 
+# Optional: a real Lua 5.5 interpreter library, built with musl.  Give the
+# Lua source tree with LUA_SRC=/path/to/lua-5.5.1 and the build adds a
+# Lua-running program to the initrd and checks its output.
+LUA_SRC ?=
+LUA_BIN := $(BIN)/linux-lua.elf
+ifneq ($(LUA_SRC),)
+$(LUA_SRC)/src/liblua.a:
+	$(MAKE) -C $(LUA_SRC) posix CC=$(MUSL_CC) MYLDFLAGS=-static
+$(LUA_BIN): usr/linux/lua-run.c $(LUA_SRC)/src/liblua.a
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -no-pie -O2 -Wall -I $(LUA_SRC)/src -o $@ \
+	    usr/linux/lua-run.c $(LUA_SRC)/src/liblua.a -lm
+endif
+
 # A Linux-ABI program has its own _start and no unlax runtime, so it links alone.
 LINUX_BIN := $(BIN)/linux-hello.elf
 $(LINUX_BIN): $(BUILD)/usr/linux/hello.c.o usr/lib/user.ld
@@ -96,7 +110,7 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
                      $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
-                     $(LINUX_BOLT_OBJ) $(DRIVER_OBJ)
+                     $(LINUX_BOLT_OBJ) $(DRIVER_OBJ) $(if $(LUA_SRC),$(LUA_BIN))
 	$(PY) sys/tools/mkinitrd.py $@ \
 	    userdrv:uart@io=3f8-3ff=$(BIN)/uart.elf \
 	    userdrv:ticker@irq=0=$(BIN)/ticker.elf \
@@ -110,6 +124,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    init:probe@compat=nope=$(BIN)/probe.elf \
 	    init:linux-hello@compat=linux=$(LINUX_BIN) \
 	    init:linux-musl@compat=linux=$(LINUX_MUSL_BIN) \
+	    $(if $(LUA_SRC),init:linux-lua@compat=linux=$(LUA_BIN)) \
 	    init:init=$(BIN)/init.elf
 
 # ---- bootable image: GRUB loads kernel.elf (Multiboot 2) and the initrd ----
@@ -132,6 +147,12 @@ QEMU_ARGS := -m 128M -no-reboot -display none \
 
 run: all
 	$(QEMU) $(QEMU_ARGS) -serial stdio
+
+# Lua output, checked only when LUA_SRC is given.
+LUA_CHECK = $(if $(LUA_SRC),"started linux-lua (pid [0-9]*, compat linux)" \
+	  "Lua 5.5: fib(20) = 6765" "primes below 10000: 1229" \
+	  "sorted: 2000 values" "pi to 2 places:" "ABABAB" \
+	  "linux-lua (pid [0-9]*) exited with status 0")
 
 # The kernel powers off through isa-debug-exit with code 0, which QEMU
 # reports as exit status 1.  Anything else is a failure.
@@ -175,6 +196,7 @@ check: all
 	  "heap works" \
 	  "uname: Linux, pid ok: 1" \
 	  "linux-musl (pid [0-9]*) exited with status 3" \
+	  $(LUA_CHECK) \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \
 	  "reaped probe" \

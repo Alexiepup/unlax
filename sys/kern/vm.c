@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * vm.c - x86_64 page tables.
+ *
+ * Every address space has its own PML4.  Entries 256..511 (the kernel
+ * half) are copied from the boot PML4, so all address spaces share the
+ * same kernel mappings through the same PDPTs.  User mappings are made in
+ * PML4 entries 0..255 with 4 KiB pages.
+ *
+ * Kernel modules live in the window starting at MODULE_BASE.  Its page
+ * tables are created on first use inside the shared kernel PDPT, so a
+ * module becomes visible in every address space at once.
+ *
+ * Once a process address space is active, the low identity map is gone:
+ * the kernel only touches physical memory through the direct map.
+ */
+#include <ulx/kernel.h>
+#include <ulx/arch.h>
+
+#define PTE_P    (1ULL << 0)
+#define PTE_W    (1ULL << 1)
+#define PTE_U    (1ULL << 2)
+#define PTE_PS   (1ULL << 7)
+#define PTE_ADDR 0x000ffffffffff000ULL
+
+#define PML4_IDX(v) (((v) >> 39) & 511)
+#define PDPT_IDX(v) (((v) >> 30) & 511)
+#define PD_IDX(v)   (((v) >> 21) & 511)
+#define PT_IDX(v)   (((v) >> 12) & 511)
+
+/* Defined in arch/x86_64/boot.S, in low physical memory. */
+extern uint8_t boot_pml4[];
+
+uint64_t vm_kernel_pml4(void)
+{
+	return (uint64_t)(uintptr_t)boot_pml4;
+}
+
+static uint64_t *table(uint64_t pa)
+{
+	return PHYS_TO_VIRT(pa);
+}
+
+/* Return the page table (PT) that maps `virt`, creating missing levels.
+ * `user` makes every intermediate level user-accessible too. */
+static uint64_t *walk(uint64_t pml4_pa, uint64_t virt, bool user)
+{
+	uint64_t *level = table(pml4_pa);
+	uint64_t idx[3] = { PML4_IDX(virt), PDPT_IDX(virt), PD_IDX(virt) };
+
+	for (int i = 0; i < 3; i++) {
+		uint64_t *e = &level[idx[i]];
+
+		if (!(*e & PTE_P)) {
+			uint64_t pa = pmm_alloc_zeroed();
+			if (!pa)
+				return NULL;
+			*e = pa | PTE_P | PTE_W | (user ? PTE_U : 0);
+		} else if (user) {
+			*e |= PTE_U;
+		}
+		if (*e & PTE_PS)            /* 2 MiB page: cannot descend */
+			return NULL;
+		level = table(*e & PTE_ADDR);
+	}
+	return level;
+}
+
+int vm_map(uint64_t pml4_pa, uint64_t virt, uint64_t phys, uint64_t flags)
+{
+	uint64_t *pt = walk(pml4_pa, virt, flags & PTE_U);
+
+	if (!pt)
+		return -1;
+	pt[PT_IDX(virt)] = (phys & PTE_ADDR) | PTE_P | flags;
+	__asm__ volatile("invlpg (%0)" : : "r"(virt) : "memory");
+	return 0;
+}
+
+uint64_t vm_new_address_space(void)
+{
+	uint64_t pa = pmm_alloc_zeroed();
+	uint64_t *pml4;
+	const uint64_t *kpml4 = table(vm_kernel_pml4());
+
+	if (!pa)
+		return 0;
+	pml4 = table(pa);
+	for (int i = 256; i < 512; i++)
+		pml4[i] = kpml4[i];
+	return pa;
+}
+
+void vm_switch(uint64_t pml4_pa)
+{
+	write_cr3(pml4_pa);
+}
+
+/* Allocate one zeroed user page at `virt` in the given address space. */
+int vm_map_user_page(uint64_t pml4_pa, uint64_t virt, uint64_t *out_pa)
+{
+	uint64_t pa = pmm_alloc_zeroed();
+
+	if (!pa)
+		return -1;
+	if (vm_map(pml4_pa, virt, pa, PTE_U | PTE_W) < 0) {
+		pmm_free(pa);
+		return -1;
+	}
+	if (out_pa)
+		*out_pa = pa;
+	return 0;
+}
+
+/* ---- kernel module window ---- */
+
+static uint64_t module_next = MODULE_BASE;
+
+void *vm_alloc_module_pages(size_t npages)
+{
+	uint64_t base = module_next;
+
+	if (base + npages * PAGE_SIZE > MODULE_LIMIT)
+		return NULL;
+	for (size_t i = 0; i < npages; i++) {
+		uint64_t pa = pmm_alloc_zeroed();
+		if (!pa)
+			return NULL;
+		if (vm_map(vm_kernel_pml4(), base + i * PAGE_SIZE, pa, PTE_W) < 0)
+			return NULL;
+	}
+	module_next = base + npages * PAGE_SIZE;
+	return (void *)(uintptr_t)base;
+}

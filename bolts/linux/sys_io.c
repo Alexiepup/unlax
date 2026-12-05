@@ -3,10 +3,9 @@
  * sys_io.c - vectored and positional I/O, sendfile, poll and select, and the
  * calls that need descriptor kinds other than files.
  *
- * Descriptors 0, 1 and 2 are the console (0 is empty).  Every other
- * descriptor is a volume file, which is read-only, so a write to it is
- * -EROFS.  Pipes, eventfd, epoll and the like need a descriptor kind the fd
- * table in vfs.c does not hold, so those calls are refused.
+ * Reads and writes route by descriptor kind in vfs.c, which also holds the
+ * console.  poll and select take readiness from the same table, and wait on
+ * the event key, which every change to a descriptor's object wakes.
  */
 #include "linux.h"
 
@@ -50,19 +49,9 @@ static uint8_t chunk[LX_PAGE];          /* one page at a time: one call runs at 
 static struct pfd pfds[IOV_MAX];
 static uint64_t rset[FDSET_WORDS], wset[FDSET_WORDS], eset[FDSET_WORDS];
 
-/* Whether fd is an open descriptor: F_GETFD answers for every open one. */
 static int fd_open(long fd)
 {
-	return lx_fcntl(fd, F_GETFD, 0) == 0;
-}
-
-/* Sleep for ticks ticks; -1 never returns, since nothing wakes a wait. */
-static void block_for(long ticks)
-{
-	if (ticks < 0)
-		ulx_proc_wait(SLEEP_KEY, 0);
-	else if (ticks > 0)
-		ulx_proc_wait(SLEEP_KEY, ulx_ticks() + (uint64_t)ticks);
+	return lx_fd_get(fd) != NULL;
 }
 
 static uint64_t ticks_for_ns(uint64_t secs, uint64_t ns)
@@ -216,63 +205,55 @@ REFUSE(lx_splice, LX_EINVAL)
 REFUSE(lx_tee, LX_EINVAL)
 REFUSE(lx_vmsplice, LX_EBADF)
 
-/* Pipes are a descriptor kind the fd table does not hold. */
-REFUSE(lx_pipe, LX_ENOSYS)
-REFUSE(lx_pipe2, LX_ENOSYS)
-
-/* Readiness: stdin is always at end of file (readable), stdout and stderr
- * always take output, and an open file is readable.  Nothing is ever
- * writable on the volume. */
-static int readable(long fd)
-{
-	return fd == 0 || (fd > 2 && fd_open(fd));
-}
-
-static int writable(long fd)
-{
-	return fd == 1 || fd == 2;
-}
-
-/* Sleep until something is ready, if the call waits at all.  ticks: -1 is
- * forever, 0 is not at all. */
-static long wait_or_return(long count, long ticks)
-{
-	if (count == 0)
-		block_for(ticks);
-	return count;
-}
-
+/* Readiness comes from the descriptor table.  A wait re-scans on every wake
+ * until something is ready or the deadline passes.  Each scan copies its input
+ * from user memory, since nothing kernel-side may hold state across a wait. */
 static short poll_mask(long fd, short events)
 {
-	short m = 0;
+	struct lx_file *f;
 
 	if (fd < 0)
 		return 0;
-	if (fd > 2 && !fd_open(fd))
+	f = lx_fd_get(fd);
+	if (!f)
 		return POLLNVAL;
-	if ((events & POLLIN) && readable(fd))
-		m |= POLLIN;
-	if ((events & POLLOUT) && writable(fd))
-		m |= POLLOUT;
-	return m;
+	return (short)(lx_fd_poll(f) & (events | LX_POLLERR | LX_POLLHUP));
+}
+
+/* The absolute deadline of a wait of ticks, where 0 means forever. */
+static uint64_t deadline_of(long ticks)
+{
+	return ticks < 0 ? 0 : ulx_ticks() + (uint64_t)ticks;
+}
+
+static int expired(uint64_t deadline)
+{
+	return deadline && ulx_ticks() >= deadline;
 }
 
 static long poll_fds(uint64_t ufds, long n, long ticks)
 {
-	long count = 0;
+	uint64_t deadline = deadline_of(ticks);
+	long count;
 
 	if (n < 0 || n > IOV_MAX)
 		return -LX_EINVAL;
-	if (n && ulx_user_copy_in(pfds, ufds, (size_t)n * sizeof pfds[0]) < 0)
-		return -LX_EFAULT;
-	for (long i = 0; i < n; i++) {
-		pfds[i].revents = poll_mask(pfds[i].fd, pfds[i].events);
-		if (pfds[i].revents)
-			count++;
+	for (;;) {
+		count = 0;
+		if (n && ulx_user_copy_in(pfds, ufds, (size_t)n * sizeof pfds[0]) < 0)
+			return -LX_EFAULT;
+		for (long i = 0; i < n; i++) {
+			pfds[i].revents = poll_mask(pfds[i].fd, pfds[i].events);
+			if (pfds[i].revents)
+				count++;
+		}
+		if (count || ticks == 0 || expired(deadline))
+			break;
+		lx_wait_events(deadline);
 	}
 	if (n && ulx_user_copy_out(ufds, pfds, (size_t)n * sizeof pfds[0]) < 0)
 		return -LX_EFAULT;
-	return wait_or_return(count, ticks);
+	return count;
 }
 
 /* poll: timeout in milliseconds, negative for forever. */
@@ -340,36 +321,56 @@ static int fdset_out(uint64_t uaddr, const uint64_t *set, size_t words)
 	return uaddr == 0 || ulx_user_copy_out(uaddr, set, words * 8) == 0;
 }
 
-static long select_fds(long n, uint64_t ur, uint64_t uw, uint64_t ue, long ticks)
+/* One scan of the sets: copy the inputs in and leave the ready descriptors
+ * in the result sets.  Returns their count, or a negative errno. */
+static long select_scan(long n, uint64_t ur, uint64_t uw, uint64_t ue, size_t words)
 {
-	size_t words = (size_t)(n + 63) / 64;
 	long count = 0;
 
-	if (n < 0 || n > FD_LIMIT)
-		return -LX_EINVAL;
 	if (!fdset_in(ur, rset, words) || !fdset_in(uw, wset, words) || !fdset_in(ue, eset, words))
 		return -LX_EFAULT;
 	for (long fd = 0; fd < n; fd++) {
 		int r = ur && fdset_get(rset, fd), w = uw && fdset_get(wset, fd);
-		long ready_r, ready_w;
+		struct lx_file *f;
+		int m, ready_r, ready_w;
 
-		if (!r && !w && !(ue && fdset_get(eset, fd)))
+		fdset_put(eset, fd, 0);         /* exceptional conditions are never reported */
+		if (!r && !w)
 			continue;
-		if (fd > 2 && !fd_open(fd))
+		f = lx_fd_get(fd);
+		if (!f)
 			return -LX_EBADF;
-		ready_r = r && readable(fd);
-		ready_w = w && writable(fd);
+		m = lx_fd_poll(f);
+		ready_r = r && (m & (LX_POLLIN | LX_POLLHUP | LX_POLLERR)) != 0;
+		ready_w = w && (m & (LX_POLLOUT | LX_POLLERR)) != 0;
 		if (ur)
 			fdset_put(rset, fd, ready_r);
 		if (uw)
 			fdset_put(wset, fd, ready_w);
-		if (ue)
-			fdset_put(eset, fd, 0);
 		count += ready_r + ready_w;
+	}
+	return count;
+}
+
+static long select_fds(long n, uint64_t ur, uint64_t uw, uint64_t ue, long ticks)
+{
+	size_t words = (size_t)(n + 63) / 64;
+	uint64_t deadline = deadline_of(ticks);
+	long count;
+
+	if (n < 0 || n > FD_LIMIT)
+		return -LX_EINVAL;
+	for (;;) {
+		count = select_scan(n, ur, uw, ue, words);
+		if (count < 0)
+			return count;
+		if (count || ticks == 0 || expired(deadline))
+			break;
+		lx_wait_events(deadline);
 	}
 	if (!fdset_out(ur, rset, words) || !fdset_out(uw, wset, words) || !fdset_out(ue, eset, words))
 		return -LX_EFAULT;
-	return wait_or_return(count, ticks);
+	return count;
 }
 
 LX_CALL(lx_select)
@@ -437,21 +438,3 @@ REFUSE(lx_io_pgetevents, LX_EINVAL)
 REFUSE(lx_io_submit, LX_EINVAL)
 REFUSE(lx_io_cancel, LX_EINVAL)
 
-/* epoll, eventfd and signalfd: descriptor kinds the fd table does not hold. */
-REFUSE(lx_epoll_create, LX_ENOSYS)
-REFUSE(lx_epoll_ctl, LX_ENOSYS)
-REFUSE(lx_epoll_ctl_old, LX_ENOSYS)
-REFUSE(lx_epoll_wait, LX_ENOSYS)
-REFUSE(lx_epoll_wait_old, LX_ENOSYS)
-REFUSE(lx_epoll_pwait, LX_ENOSYS)
-REFUSE(lx_epoll_pwait2, LX_ENOSYS)
-REFUSE(lx_eventfd, LX_ENOSYS)
-REFUSE(lx_eventfd2, LX_ENOSYS)
-REFUSE(lx_signalfd, LX_ENOSYS)
-REFUSE(lx_signalfd4, LX_ENOSYS)
-
-/* dup and dup2 need the fd table in vfs.c to copy an entry, and it has no
- * such helper, so they are refused. */
-REFUSE(lx_dup, LX_ENOSYS)
-REFUSE(lx_dup2, LX_ENOSYS)
-REFUSE(lx_dup3, LX_ENOSYS)

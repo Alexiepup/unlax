@@ -204,6 +204,11 @@ LINUX_RANDOM_BIN := $(BIN)/linux-random.elf
 $(LINUX_RANDOM_BIN): examples/linux/random.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
+# File descriptors of every kind: pipes, eventfd, timerfd, epoll, sockets, queues.
+LINUX_FDS_BIN := $(BIN)/linux-fds.elf
+$(LINUX_FDS_BIN): examples/linux/fds.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -no-pie -O2 -Wall -pthread -o $@ $<
 
 # POSIX threads: mutexes, condition variables, joins, shared memory and files.
 LINUX_THREADS_BIN := $(BIN)/linux-threads.elf
@@ -245,7 +250,7 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 # Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
-                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(LINUX_DYNAMIC_BIN) $(LINUX_RANDOM_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
+                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(LINUX_DYNAMIC_BIN) $(LINUX_RANDOM_BIN) $(LINUX_FDS_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
                      $(LINUX_BOLT_OBJ) $(THREADS_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
                      $(LAXCHECK_OBJ) \
                      $(if $(LUA_SRC),$(LUA_BIN)) $(wildcard $(MESA_ELF))
@@ -270,6 +275,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    init:linux-threads@compat=linux=$(LINUX_THREADS_BIN) \
 	    init:linux-dynamic@compat=linux=$(LINUX_DYNAMIC_BIN) \
 	    init:linux-random@compat=linux=$(LINUX_RANDOM_BIN) \
+	    init:linux-fds@compat=linux=$(LINUX_FDS_BIN) \
 	    $(if $(wildcard $(MESA_ELF)),init:linux-mesa@compat=linux=$(MESA_ELF)) \
 	    $(if $(LUA_SRC),init:linux-lua@compat=linux=$(LUA_BIN)) \
 	    init:init=$(BIN)/init.elf
@@ -406,6 +412,8 @@ check: all
 	  "random: bits are not constant ok" \
 	  "random: all checks passed" \
 	  "linux-random (pid [0-9]*) exited with status 0" \
+	  "fds: all checks passed" \
+	  "linux-fds (pid [0-9]*) exited with status 0" \
 	  "random: seeded from RDSEED" \
 	  $(LUA_CHECK) \
 	  $(MESA_CHECK) \

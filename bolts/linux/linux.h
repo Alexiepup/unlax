@@ -55,9 +55,11 @@ struct lx_mm *lx_mm(void);          /* mode.c */
 /* The calls, one function per Linux system call.  Arguments and results
  * are as the Linux ABI defines them. */
 
-/* files.c: the standard streams go to the console; other fds are files */
+/* vfs.c: read and write route by descriptor kind */
 long lx_read(long fd, long uaddr, long count);
 long lx_write(long fd, long uaddr, long count);
+
+/* files.c */
 long lx_writev(long fd, long uiov, long iovcnt);
 long lx_ioctl(long fd, long req, long arg);
 
@@ -107,5 +109,107 @@ int lx_read_file(const char *path, uint8_t **out, size_t *len);
 
 /* mode.c: log a call the mode does not implement, once per number */
 void lx_note_unimplemented(long nr);
+
+/* ---- descriptors (vfs.c) ----
+ *
+ * A descriptor is an entry of the process's fd table, indexed by fd number.
+ * The entry's kind says what it names.  A kind that has a kernel object keeps
+ * a pointer to it in ref, and the owning file frees the object when no entry
+ * names it any more: lx_fd_refs() counts the entries.  Threads share the
+ * table, and no descriptor is ever passed to another process, so the table
+ * is the only place a descriptor can be found. */
+enum lx_kind {
+	LXK_NONE = 0,
+	LXK_FILE,                       /* volume file: ref is the inode */
+	LXK_DIR,                        /* volume directory: ref is the inode, dslot its path */
+	LXK_CONS_IN,                    /* standard input: end of file */
+	LXK_CONS_OUT,                   /* standard output and error: the console */
+	LXK_PIPE_R,                     /* struct lx_pipe * (pipe.c) */
+	LXK_PIPE_W,
+	LXK_EVENTFD,                    /* struct lx_evfd * (eventfd.c) */
+	LXK_TIMERFD,                    /* struct lx_tfd * (eventfd.c) */
+	LXK_EPOLL,                      /* struct lx_epoll * (epoll.c) */
+	LXK_SOCKET,                     /* socket slot (sys_net.c) */
+	LXK_MQ,                         /* message queue descriptor slot (sys_ipc.c) */
+	LXK_INOTIFY,                    /* struct lx_notify * (notify.c) */
+	LXK_FANOTIFY,                   /* struct lx_notify * (notify.c) */
+	LXK_BATCH,                      /* struct lx_batch * (sys_uring.c) */
+};
+
+struct lx_file {
+	uint64_t ref;                   /* see enum lx_kind */
+	uint64_t off;                   /* file offset, or the readdir cookie */
+	uint8_t  kind;
+	uint8_t  cloexec;               /* FD_CLOEXEC */
+	uint8_t  nonblock;              /* O_NONBLOCK: waits return -EAGAIN */
+	uint8_t  dslot;                 /* directories: the slot of their path */
+};
+
+/* Poll bits, the same as Linux's POLLIN and friends and EPOLL* values. */
+#define LX_POLLIN   0x001
+#define LX_POLLOUT  0x004
+#define LX_POLLERR  0x008
+#define LX_POLLHUP  0x010
+#define LX_POLLNVAL 0x020
+
+struct lx_file *lx_fd_get(long fd);                  /* NULL if not open */
+struct lx_file *lx_fd_get_kind(long fd, enum lx_kind kind);
+long lx_fd_add(enum lx_kind kind, uint64_t ref, int cloexec);   /* lowest free fd */
+int  lx_fd_refs(enum lx_kind kind, uint64_t ref);    /* entries naming it */
+int  lx_fd_poll(const struct lx_file *f);            /* LX_POLL* bits now */
+
+/* Waits.  A waiter sleeps on a key, and every change to an object wakes its
+ * key and the event key, which epoll, poll and select wait on.  Callers
+ * loop and recheck, because a wake can be spurious.  lx_wait returns 1 when
+ * woken and 0 when the deadline passed (0: none). */
+int  lx_wait(const void *key, uint64_t deadline);
+int  lx_wait_events(uint64_t deadline);
+void lx_wake(const void *key);
+void lx_wake_events(void);
+
+/* Each kind's object, implemented by the file that owns it. */
+long lx_pipe_read(struct lx_file *f, long uaddr, long count);
+long lx_pipe_write(struct lx_file *f, long uaddr, long count);
+int  lx_pipe_poll(const struct lx_file *f);
+void lx_pipe_free(uint64_t ref);
+long lx_evfd_read(struct lx_file *f, long uaddr, long count);
+long lx_evfd_write(struct lx_file *f, long uaddr, long count);
+int  lx_evfd_poll(const struct lx_file *f);
+void lx_evfd_free(uint64_t ref);
+long lx_tfd_read(struct lx_file *f, long uaddr, long count);
+int  lx_tfd_poll(const struct lx_file *f);
+void lx_tfd_free(uint64_t ref);
+int  lx_epoll_poll(const struct lx_file *f);
+void lx_epoll_free(uint64_t ref);
+int  lx_sock_poll(uint64_t slot);
+void lx_sock_free(uint64_t slot);
+int  lx_mq_poll(uint64_t slot);
+void lx_mq_free(uint64_t slot);
+
+/* A call that needs one of the kinds above is written with this macro. */
+#define LX_SYS(name) \
+	long lx_##name(long a0, long a1, long a2, long a3, long a4, long a5)
+
+#ifndef LX_EPERM
+#define LX_EPERM    1
+#endif
+#ifndef LX_EINTR
+#define LX_EINTR    4
+#endif
+#ifndef LX_EAGAIN
+#define LX_EAGAIN  11
+#endif
+#ifndef LX_EEXIST
+#define LX_EEXIST  17
+#endif
+#ifndef LX_ENOSPC
+#define LX_ENOSPC  28
+#endif
+#ifndef LX_ESPIPE
+#define LX_ESPIPE  29
+#endif
+#ifndef LX_EPIPE
+#define LX_EPIPE   32
+#endif
 
 #endif /* LINUX_BOLT_H */

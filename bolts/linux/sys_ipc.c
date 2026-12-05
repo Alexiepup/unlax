@@ -3,9 +3,9 @@
  * sys_ipc.c - System V shared memory, semaphores and message queues; POSIX
  * message queues; futex wait and wake.
  *
- * The objects belong to the whole system, as in Linux.  A descriptor for a
- * POSIX queue is a number from MQ_FD_BASE up; it is not closed by close(2),
- * which belongs to vfs.c.  Shared memory can be created and sized, but it
+ * The objects belong to the whole system, as in Linux.  A POSIX queue has a
+ * descriptor, which is an entry of the fd table (vfs.c); the last close frees
+ * it (lx_mq_free).  Shared memory can be created and sized, but it
  * cannot be attached: mapping one frame into two address spaces needs a kernel
  * call that does not exist yet.  Only futex waits block.  Nothing wakes a
  * System V or POSIX wait, so those calls return -EAGAIN or -ENOMSG instead.
@@ -63,7 +63,6 @@
 #define MSGQ_DEPTH 8
 #define MQ_SLOTS   8
 #define MQD_SLOTS  16
-#define MQ_FD_BASE 512
 #define MQ_NAME_MAX 255
 #define MQ_PRIO_MAX 32768
 
@@ -553,11 +552,40 @@ static struct mq_queue *mq_named(const char *name)
 	return NULL;
 }
 
+/* The queue descriptor an fd names, or NULL. */
 static struct mq_desc *mq_desc_of(long fd)
 {
-	long i = fd - MQ_FD_BASE;
+	struct lx_file *f = lx_fd_get_kind(fd, LXK_MQ);
 
-	return (i >= 0 && i < MQD_SLOTS && mqd[i].used) ? &mqd[i] : NULL;
+	return f ? &mqd[f->ref] : NULL;
+}
+
+/* A descriptor for d; if the table is full, the slot is freed again. */
+static long mq_fd(struct mq_desc *d, long oflag)
+{
+	long fd = lx_fd_add(LXK_MQ, (uint64_t)(d - mqd), (oflag & 02000000) != 0);
+
+	if (fd < 0)
+		d->used = 0;
+	return fd;
+}
+
+/* Poll bits of a queue: readable if any message is queued, writable if any
+ * slot is free. */
+int lx_mq_poll(uint64_t slot)
+{
+	const struct mq_queue *q = &mqs[mqd[slot].queue];
+	int m = 0;
+
+	for (int i = 0; i < MSGQ_DEPTH; i++)
+		m |= q->slots[i].used ? LX_POLLIN : LX_POLLOUT;
+	return m;
+}
+
+void lx_mq_free(uint64_t slot)
+{
+	mqd[slot].used = 0;
+	lx_wake_events();
 }
 
 /* A name is "/" then one or more characters, with no other slash. */
@@ -596,12 +624,12 @@ SYS(mq_open)
 	if ((rc = mq_name_copy(uname, name)) < 0)
 		return rc;
 	q = mq_named(name);
-	if (q && (oflag & IPC_CREAT) && (oflag & IPC_EXCL))
+	if (q && (oflag & 0100) && (oflag & 0200))
 		return -LX_EEXIST;
 	if (!q) {
 		int64_t attr[2] = { MSGQ_DEPTH, MSG_BYTES };   /* defaults, the most kept */
 
-		if (!(oflag & IPC_CREAT))
+		if (!(oflag & 0100))
 			return -LX_ENOENT;
 		if (uattr && ulx_user_copy_in(attr, (uint64_t)uattr + 8, 16) < 0)
 			return -LX_EFAULT;
@@ -627,7 +655,7 @@ SYS(mq_open)
 	d->used = 1;
 	d->queue = (int)(q - mqs);
 	d->oflag = oflag;
-	return MQ_FD_BASE + (d - mqd);
+	return mq_fd(d, oflag);
 }
 
 SYS(mq_unlink)
@@ -688,6 +716,7 @@ SYS(mq_timedsend)
 	m->len = (uint32_t)len;
 	m->seq = ++q->seq;
 	m->used = 1;
+	lx_wake_events();
 	return 0;
 }
 
@@ -712,6 +741,7 @@ SYS(mq_timedreceive)
 	if (a3 && ulx_user_copy_out((uint64_t)a3, &m->type, 8) < 0)
 		return -LX_EFAULT;
 	m->used = 0;
+	lx_wake_events();
 	return m->len;
 }
 

@@ -157,14 +157,25 @@ int ulx_volume_readdir(struct ulx_volume *v, uint64_t dir, uint64_t *cookie,
  * not consulted for it.  A bolt cannot be unloaded while a process is in one
  * of its modes.
  */
+/* The arguments and environment of a program that exec starts.  strs holds
+ * argc + envc NUL-terminated strings, one after another and filling len
+ * bytes: the arguments first, then the environment. */
+struct ulx_exec_args {
+	uint32_t    argc;
+	uint32_t    envc;
+	const char *strs;
+	size_t      len;
+};
+
 struct ulx_compat {
 	const char *name;
-	/* Build the address space from the image.  Return 0 and set *entry, or
-	 * a negative error.  NULL means the ordinary ELF loader. */
-	/* The stack pages are already mapped.  Set *entry, and *sp to the
-	 * initial user stack pointer (default USER_STACK_TOP - 8).  Return 0,
-	 * or a negative error. */
+	/* The stack pages are already mapped.  Build the address space from the
+	 * image and the arguments (NULL: one argument, "program", and no
+	 * environment).  Set *entry, and *sp to the initial user stack pointer
+	 * (default USER_STACK_TOP - 8).  Return 0, or a negative error.  NULL
+	 * load means the ordinary ELF loader, which ignores the arguments. */
 	int (*load)(uint64_t cr3, const void *image, size_t len,
+		    const struct ulx_exec_args *args,
 		    uint64_t *entry, uint64_t *sp);
 	/* Every system call of a process in this mode comes here.  Returns the
 	 * result, or a negative error. */
@@ -224,6 +235,8 @@ __noreturn void ulx_proc_exit(int status);
  * ulx_ticks counts timer ticks (100 per second) since boot. */
 int      ulx_proc_clone(uint64_t child_sp, uint64_t tls);
 int      ulx_proc_fork(void);     /* a child process, pid to the parent; see proc.c */
+int      ulx_proc_exec(const void *image, size_t len,
+		       const struct ulx_exec_args *args);   /* 0 or negative; see proc.c */
 void     ulx_proc_end_sharers(int status);
 int      ulx_proc_wait(uint64_t va, uint64_t deadline);
 int      ulx_proc_wake(uint64_t va, int max);

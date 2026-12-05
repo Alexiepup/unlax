@@ -100,7 +100,10 @@ long lx_prlimit64(long resource, long uold);
 
 /* loader.c: the image and the start-up stack a Linux _start expects */
 int lx_load(uint64_t cr3, const void *image, size_t len,
-	    uint64_t *entry, uint64_t *sp);
+	    const struct ulx_exec_args *args, uint64_t *entry, uint64_t *sp);
+/* loader.c: a whole file from the volume, in kernel pages (free with
+ * ulx_free_pages; npages is the size rounded up to pages) */
+int lx_read_file(const char *path, uint8_t **out, size_t *len);
 
 /* mode.c: log a call the mode does not implement, once per number */
 void lx_note_unimplemented(long nr);

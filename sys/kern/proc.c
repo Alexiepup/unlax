@@ -43,17 +43,23 @@ static struct proc *pick_next(void)
 	return NULL;
 }
 
-/* Is another process (threads share an address space) still using cr3?
- * A zombie counts: its address space is freed only when the last one goes. */
-static bool cr3_shared(const struct proc *z)
+/* Is some process other than `except` using address space cr3?  (Threads
+ * share one.)  A zombie counts: its address space is freed only when the
+ * last one goes. */
+static bool cr3_used(uint64_t cr3, const struct proc *except)
 {
 	for (int i = 0; i < MAX_PROCS; i++) {
 		const struct proc *p = &procs[i];
 
-		if (p != z && p->state != PROC_UNUSED && p->cr3 == z->cr3)
+		if (p != except && p->state != PROC_UNUSED && p->cr3 == cr3)
 			return true;
 	}
 	return false;
+}
+
+static bool cr3_shared(const struct proc *z)
+{
+	return cr3_used(z->cr3, z);
 }
 
 static void free_kstack(uint64_t kpa)
@@ -410,20 +416,38 @@ void sched_start(void)
 	panic("scheduler returned to boot context");
 }
 
-/* Lay out the first frame a new process will "return" into.  User code
- * runs at IOPL 0; its port access is decided by the I/O bitmap alone. */
-static void build_initial_stack(struct proc *p, uint64_t entry, uint64_t sp)
+/* The registers of a program that has just started: all zero, user code
+ * and data selectors, interrupts on, rip and rsp given.  User code runs at
+ * IOPL 0; its port access is decided by the I/O bitmap alone. */
+static void reset_frame(struct trap_frame *tf, uint64_t entry, uint64_t sp)
 {
-	struct trap_frame *tf;
-	uint64_t *ret;
-
-	tf = (struct trap_frame *)(p->kstack_top - sizeof(*tf));
 	memset(tf, 0, sizeof(*tf));
 	tf->rip = entry;
 	tf->cs = SEL_UCODE;
 	tf->ss = SEL_UDATA;
 	tf->rflags = RFLAGS_IF | 0x2;
 	tf->rsp = sp;
+}
+
+/* SSE state of a program that has just started: default x87 control, all
+ * SSE exceptions masked. */
+static void fpu_defaults(uint8_t *fpu)
+{
+	memset(fpu, 0, 512);
+	fpu[0] = 0x7f;                                 /* FCW: default x87 control */
+	fpu[1] = 0x03;
+	fpu[24] = 0x80;                                /* MXCSR: default, all masked */
+	fpu[25] = 0x1f;
+}
+
+/* Lay out the first frame a new process will "return" into. */
+static void build_initial_stack(struct proc *p, uint64_t entry, uint64_t sp)
+{
+	struct trap_frame *tf;
+	uint64_t *ret;
+
+	tf = (struct trap_frame *)(p->kstack_top - sizeof(*tf));
+	reset_frame(tf, entry, sp);
 
 	/* switch_context frame: six callee-saved registers, then the return
 	 * address, which is intr_return; it then consumes the trap frame. */
@@ -553,19 +577,50 @@ static int apply_grants(struct proc *p, const char *spec)
 }
 
 /* The image is built by the process's mode when it has one. */
-static int load_image(const struct proc *p, uint64_t cr3,
-		      const void *elf, size_t len, uint64_t *entry, uint64_t *sp)
+static int load_image(const struct proc *p, uint64_t cr3, const void *elf,
+		      size_t len, const struct ulx_exec_args *args,
+		      uint64_t *entry, uint64_t *sp)
 {
 	if (p->compat && p->compat->load)
-		return p->compat->load(cr3, elf, len, entry, sp);
+		return p->compat->load(cr3, elf, len, args, entry, sp);
 	return proc_load_elf(cr3, elf, len, entry);
+}
+
+/* Build a new address space holding a program.  The stack is mapped first:
+ * a mode's loader writes its start-up data there.  On success the address
+ * space is in *cr3; on failure nothing is left behind. */
+static int build_image(const struct proc *p, const void *elf, size_t len,
+		       const struct ulx_exec_args *args,
+		       uint64_t *cr3, uint64_t *entry, uint64_t *sp)
+{
+	uint64_t as = vm_new_address_space();
+	int rc = ULX_ENOMEM;
+
+	if (!as)
+		return ULX_ENOMEM;
+	for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE;
+	     va < USER_STACK_TOP; va += PAGE_SIZE) {
+		if (vm_map_user_page(as, va, NULL) < 0)
+			goto fail;
+	}
+	*sp = USER_STACK_TOP - 8;
+	if (load_image(p, as, elf, len, args, entry, sp) < 0) {
+		rc = ULX_EINVAL;
+		goto fail;
+	}
+	*cr3 = as;
+	return 0;
+
+fail:
+	vm_destroy(as);
+	return rc;
 }
 
 int proc_create(const char *name, const void *elf, size_t len,
 		bool driver, const char *grants)
 {
 	struct proc *p = NULL;
-	uint64_t entry = 0, kpa = 0, cr3, sp = USER_STACK_TOP - 8;
+	uint64_t entry = 0, kpa = 0, cr3, sp;
 	int rc;
 
 	for (int i = 0; i < MAX_PROCS; i++) {
@@ -581,10 +636,7 @@ int proc_create(const char *name, const void *elf, size_t len,
 	memset(p, 0, sizeof(*p));
 	p->pid = (int)(p - procs) + 1;
 	strncpy(p->name, name, sizeof(p->name) - 1);
-	p->fpu[0] = 0x7f;                              /* FCW: default x87 control */
-	p->fpu[1] = 0x03;
-	p->fpu[24] = 0x80;                             /* MXCSR: default, all masked */
-	p->fpu[25] = 0x1f;
+	fpu_defaults(p->fpu);
 	memset(p->iomap, 0xff, sizeof(p->iomap));     /* no ports until granted */
 	if (apply_grants(p, grants) < 0) {
 		kwarn("%s: bad grant list '%s'\n", name, grants ? grants : "");
@@ -597,25 +649,11 @@ int proc_create(const char *name, const void *elf, size_t len,
 		return ULX_EINVAL;
 	}
 
-	cr3 = vm_new_address_space();
-	if (!cr3) {
-		rc = ULX_ENOMEM;
-		goto fail_slot;
-	}
-	/* The stack is mapped first: a mode's loader may write its start-up
-	 * data there (argv, auxiliary vector) and return the stack pointer. */
-	for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE;
-	     va < USER_STACK_TOP; va += PAGE_SIZE) {
-		if (vm_map_user_page(cr3, va, NULL) < 0) {
-			rc = ULX_ENOMEM;
-			goto fail_vm;
-		}
-	}
-	if (load_image(p, cr3, elf, len, &entry, &sp) < 0) {
+	rc = build_image(p, elf, len, NULL, &cr3, &entry, &sp);
+	if (rc == ULX_EINVAL)
 		kwarn("%s: bad program image\n", name);
-		rc = ULX_EINVAL;
-		goto fail_vm;
-	}
+	if (rc < 0)
+		goto fail_slot;
 
 	kpa = pmm_alloc_contig(KSTACK_PAGES);
 	if (!kpa) {
@@ -644,4 +682,37 @@ fail_vm:
 fail_slot:
 	memset(p, 0, sizeof(*p));
 	return rc;
+}
+
+/* exec: the caller runs a new program.  The new address space is built
+ * first, so a failure leaves the caller running as it was.  Then the other
+ * threads of the caller's address space stop, the caller switches to the new
+ * image, and the old address space is freed unless a thread still uses it.
+ * The caller returns to the new entry point with its registers cleared, so
+ * the value returned here is not seen by the new program.  Returns 0, or a
+ * negative error. */
+int ulx_proc_exec(const void *image, size_t len, const struct ulx_exec_args *args)
+{
+	struct trap_frame *tf = trap_syscall_frame();
+	uint64_t old, cr3, entry, sp;
+	int rc;
+
+	if (!tf || !cur_proc)
+		return ULX_ENOSYS;
+	rc = build_image(cur_proc, image, len, args, &cr3, &entry, &sp);
+	if (rc < 0)
+		return rc;
+
+	old = cur_proc->cr3;
+	proc_end_sharers(0);
+	cur_proc->cr3 = cr3;
+	cur_proc->fs_base = 0;
+	arch_set_fs_base(0);
+	fpu_defaults(cur_proc->fpu);
+	fpu_restore(cur_proc->fpu);          /* the live registers too */
+	reset_frame(tf, entry, sp);
+	vm_switch(cr3);
+	if (!cr3_used(old, NULL))
+		vm_destroy(old);
+	return 0;
 }

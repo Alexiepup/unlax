@@ -68,6 +68,13 @@ $(BUILD)/usr/%.S.o: usr/%.S
 	@mkdir -p $(dir $@)
 	$(CC) $(UFLAGS) -c $< -o $@
 
+# A real Linux program: an ordinary C program built with musl (static).
+MUSL_CC ?= musl-gcc
+LINUX_MUSL_BIN := $(BIN)/linux-musl.elf
+$(LINUX_MUSL_BIN): usr/linux/musl-hello.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
+
 # A Linux-ABI program has its own _start and no unlax runtime, so it links alone.
 LINUX_BIN := $(BIN)/linux-hello.elf
 $(LINUX_BIN): $(BUILD)/usr/linux/hello.c.o usr/lib/user.ld
@@ -88,7 +95,7 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 # Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
-                     $(BIN)/init.elf $(LINUX_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
+                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
                      $(LINUX_BOLT_OBJ) $(DRIVER_OBJ)
 	$(PY) sys/tools/mkinitrd.py $@ \
 	    userdrv:uart@io=3f8-3ff=$(BIN)/uart.elf \
@@ -102,6 +109,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    init:compat@compat=demo=$(BIN)/compat.elf \
 	    init:probe@compat=nope=$(BIN)/probe.elf \
 	    init:linux-hello@compat=linux=$(LINUX_BIN) \
+	    init:linux-musl@compat=linux=$(LINUX_MUSL_BIN) \
 	    init:init=$(BIN)/init.elf
 
 # ---- bootable image: GRUB loads kernel.elf (Multiboot 2) and the initrd ----
@@ -162,6 +170,11 @@ check: all
 	  "uname: Linux" \
 	  "ENOSYS for unknown call" \
 	  "linux-hello (pid [0-9]*) exited with status 0" \
+	  "started linux-musl (pid [0-9]*, compat linux)" \
+	  "hello from a real Linux program (musl, static)" \
+	  "heap works" \
+	  "uname: Linux, pid ok: 1" \
+	  "linux-musl (pid [0-9]*) exited with status 3" \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \
 	  "reaped probe" \

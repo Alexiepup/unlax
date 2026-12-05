@@ -11,7 +11,7 @@
 #include <ulx/module.h>
 #include "kern.h"
 
-#define BLOCK_MAX 8
+#define BLOCK_MAX 32   /* disks plus their partitions */
 
 struct block_slot {
 	struct ulx_block_dev *dev;     /* NULL when the slot is free */
@@ -34,20 +34,12 @@ static int sector_size_ok(uint32_t s)
 	return s >= 512 && s <= 4096 && (s & (s - 1)) == 0;
 }
 
-int ulx_block_register(struct ulx_block_dev *dev)
+/* Enter a device in the registry for `owner`.  Partitions come in here
+ * directly; drivers come in through ulx_block_register(). */
+int block_insert(struct ulx_block_dev *dev, const void *owner)
 {
-	const void *owner = module_loading_owner();
 	struct block_slot *free_slot = NULL;
-	size_t n;
 
-	if (!owner)
-		return ULX_EPERM;	/* only a module being loaded may register */
-	if (!dev || !dev->ops || !dev->ops->read || !dev->ops->write)
-		return ULX_EINVAL;
-	n = strlen(dev->name);
-	if (n == 0 || n >= ULX_BLOCK_NAME_MAX || !sector_size_ok(dev->sector_size) ||
-	    dev->sectors == 0)
-		return ULX_EINVAL;
 	if (slot_of(dev))
 		return ULX_EBUSY;
 	for (unsigned i = 0; i < BLOCK_MAX; i++) {
@@ -65,6 +57,35 @@ int ulx_block_register(struct ulx_block_dev *dev)
 	free_slot->owner = owner;
 	kinfo("block: registered '%s' (%lu sectors of %lu bytes)\n", dev->name,
 	      (unsigned long)dev->sectors, (unsigned long)dev->sector_size);
+	return 0;
+}
+
+const void *block_owner(const struct ulx_block_dev *dev)
+{
+	struct block_slot *s = slot_of(dev);
+
+	return s ? s->owner : NULL;
+}
+
+int ulx_block_register(struct ulx_block_dev *dev)
+{
+	int rc;
+
+	if (!module_loading_owner())
+		return ULX_EPERM;	/* only a module being loaded may register */
+	if (!dev || !dev->ops || !dev->ops->read || !dev->ops->write)
+		return ULX_EINVAL;
+	{
+		size_t n = strlen(dev->name);
+
+		if (n == 0 || n >= ULX_BLOCK_NAME_MAX || !sector_size_ok(dev->sector_size) ||
+		    dev->sectors == 0)
+			return ULX_EINVAL;
+	}
+	rc = block_insert(dev, module_loading_owner());
+	if (rc < 0)
+		return rc;
+	part_scan(dev);		/* partitions appear as devices named <disk>pN */
 	return 0;
 }
 

@@ -51,8 +51,11 @@ void    *vm_map_device(uint64_t phys, uint64_t len);   /* uncached, never freed 
 void pci_init(void);                       /* enumerate bus 0..255 once at boot */
 
 /* ---- block devices (block.c) ---- */
+int  block_insert(struct ulx_block_dev *dev, const void *owner);
+const void *block_owner(const struct ulx_block_dev *dev);
 int  block_owner_busy(const void *owner);  /* a device of this module exists */
 void block_drop_owner(const void *owner);
+void part_scan(struct ulx_block_dev *disk);   /* part.c: MBR or GPT partitions */
 
 /* ---- architecture (arch/x86_64) ---- */
 void tss_set_kernel_stack(uint64_t rsp0);

@@ -31,6 +31,7 @@ KERNEL_OBJ := $(addprefix $(BUILD)/,$(KERNEL_C:=.o) $(KERNEL_S:=.o))
 # kernel extensions: relocatable objects, loaded from the initrd
 BOLT_OBJ   := $(BUILD)/sys/bolts/hello/hello.c.o
 COMPAT_BOLT_OBJ := $(BUILD)/sys/bolts/compat-demo/compat-demo.c.o
+LINUX_BOLT_OBJ  := $(BUILD)/sys/bolts/linux/linux.c.o
 DRIVER_OBJ := $(BUILD)/sys/drivers/cmos/cmos.c.o
 
 # userspace
@@ -67,6 +68,13 @@ $(BUILD)/usr/%.S.o: usr/%.S
 	@mkdir -p $(dir $@)
 	$(CC) $(UFLAGS) -c $< -o $@
 
+# A Linux-ABI program has its own _start and no unlax runtime, so it links alone.
+LINUX_BIN := $(BIN)/linux-hello.elf
+$(LINUX_BIN): $(BUILD)/usr/linux/hello.c.o usr/lib/user.ld
+	@mkdir -p $(dir $@)
+	$(LD) -T usr/lib/user.ld -nostdlib -static -z max-page-size=4096 -z noexecstack \
+	      -o $@ $<
+
 define PROG_RULE
 $(BIN)/$(1).elf: $(BUILD)/$(patsubst $(1)=%,%,$(filter $(1)=%,$(PROG_SRC))).o $(USER_LIB_OBJ) usr/lib/user.ld
 	@mkdir -p $$(dir $$@)
@@ -80,17 +88,20 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 # Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
-                     $(BIN)/init.elf $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) $(DRIVER_OBJ)
+                     $(BIN)/init.elf $(LINUX_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
+                     $(LINUX_BOLT_OBJ) $(DRIVER_OBJ)
 	$(PY) sys/tools/mkinitrd.py $@ \
 	    userdrv:uart@io=3f8-3ff=$(BIN)/uart.elf \
 	    userdrv:ticker@irq=0=$(BIN)/ticker.elf \
 	    userdrv:lapic@mem=fee00000-fee00fff=$(BIN)/lapic.elf \
 	    bolt:hello=$(BOLT_OBJ) \
 	    bolt:compat-demo=$(COMPAT_BOLT_OBJ) \
+	    bolt:linux-compat=$(LINUX_BOLT_OBJ) \
 	    driver:cmos-rtc=$(DRIVER_OBJ) \
 	    init:probe=$(BIN)/probe.elf \
 	    init:compat@compat=demo=$(BIN)/compat.elf \
 	    init:probe@compat=nope=$(BIN)/probe.elf \
+	    init:linux-hello@compat=linux=$(LINUX_BIN) \
 	    init:init=$(BIN)/init.elf
 
 # ---- bootable image: GRUB loads kernel.elf (Multiboot 2) and the initrd ----
@@ -143,6 +154,14 @@ check: all
 	  "\[demo\] data page ok" \
 	  "compat (pid [0-9]*) exited with status 0" \
 	  "compat mode 'nope' is not loaded" \
+	  "loaded bolt 'linux-compat'" \
+	  "compat mode 'linux' registered" \
+	  "started linux-hello (pid [0-9]*, compat linux)" \
+	  "hello from a Linux x86_64 binary" \
+	  "getpid ok" \
+	  "uname: Linux" \
+	  "ENOSYS for unknown call" \
+	  "linux-hello (pid [0-9]*) exited with status 0" \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \
 	  "reaped probe" \

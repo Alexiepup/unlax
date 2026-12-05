@@ -28,6 +28,14 @@ struct ulx_volume {
 	struct laxfs_fs fs;
 };
 
+/* One mount per device: a second request for a volume gets the same handle. */
+#define MAX_VOLUMES 4
+static struct {
+	struct ulx_block_dev *dev;
+	struct ulx_volume *vol;
+} mounted[MAX_VOLUMES];
+static unsigned nmounted;
+
 static uint8_t bounce[BOUNCE_BYTES];
 
 static int ulx_error(int e)
@@ -81,6 +89,14 @@ int ulx_volume_mount(const char *block_name, struct ulx_volume **out)
 	bd = ulx_block_lookup(block_name);
 	if (!bd)
 		return ULX_ENOENT;
+	for (unsigned i = 0; i < nmounted; i++) {
+		if (mounted[i].dev == bd) {
+			*out = mounted[i].vol;
+			return 0;
+		}
+	}
+	if (nmounted == MAX_VOLUMES)
+		return ULX_ENOMEM;
 	v = ulx_alloc_pages(1);
 	scratch = ulx_alloc_pages(SCRATCH_PAGES);
 	if (!v || !scratch)
@@ -95,6 +111,9 @@ int ulx_volume_mount(const char *block_name, struct ulx_volume **out)
 	}
 	kinfo("volume: mounted %s, label '%s', %lu blocks\n", block_name,
 	      (const char *)v->fs.sb.label, (unsigned long)v->fs.sb.total_blocks);
+	mounted[nmounted].dev = bd;
+	mounted[nmounted].vol = v;
+	nmounted++;
 	*out = v;
 	return 0;
 }

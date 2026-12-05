@@ -31,7 +31,10 @@ KERNEL_OBJ := $(addprefix $(BUILD)/,$(KERNEL_C:=.o) $(KERNEL_S:=.o))
 # kernel extensions: relocatable objects, loaded from the initrd
 BOLT_OBJ   := $(BUILD)/sys/bolts/hello/hello.c.o
 COMPAT_BOLT_OBJ := $(BUILD)/sys/bolts/compat-demo/compat-demo.c.o
-LINUX_BOLT_OBJ  := $(BUILD)/sys/bolts/linux/linux.c.o
+# The Linux compatibility bolt (bolts/linux) is several sources.  They are
+# linked into one relocatable object, which is what the module loader takes.
+LINUX_BOLT_SRC := $(wildcard bolts/linux/*.c)
+LINUX_BOLT_OBJ := $(BUILD)/bolts/linux.o
 DRIVER_OBJ := $(BUILD)/sys/drivers/cmos/cmos.c.o
 
 # userspace
@@ -57,6 +60,16 @@ $(BUILD)/sys/%.c.o: sys/%.c
 $(BUILD)/sys/%.S.o: sys/%.S
 	@mkdir -p $(dir $@)
 	$(CC) $(KFLAGS) -c $< -o $@
+
+# ---- bolts outside the kernel tree: compiled like kernel code, then linked ----
+
+$(BUILD)/bolts/%.c.o: bolts/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+$(LINUX_BOLT_OBJ): $(patsubst bolts/%.c,$(BUILD)/bolts/%.c.o,$(LINUX_BOLT_SRC))
+	@mkdir -p $(dir $@)
+	$(LD) -r -o $@ $^
 
 # ---- userspace ----
 

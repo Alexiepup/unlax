@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * linux.h - shared definitions of the Linux compatibility bolt.
+ *
+ * The bolt is several source files linked into one relocatable object
+ * (see the Makefile): mode.c declares the mode and dispatches calls; the
+ * other files each implement one group of Linux system calls.
+ */
+#ifndef LINUX_BOLT_H
+#define LINUX_BOLT_H
+
+#include <ulx/abi.h>
+#include <ulx/module.h>
+#include <ulx/elf.h>
+
+/* negated errno values, as Linux returns them in %rax */
+#define LX_EBADF    9
+#define LX_ENOMEM  12
+#define LX_EFAULT  14
+#define LX_ENODEV  19
+#define LX_EINVAL  22
+#define LX_ENOTTY  25
+
+#define LX_PAGE    4096ULL
+
+/* The calls, one function per Linux system call.  Arguments and results
+ * are as the Linux ABI defines them. */
+
+/* files.c: only the standard streams exist */
+long lx_read(long fd, long uaddr, long count);
+long lx_write(long fd, long uaddr, long count);
+long lx_writev(long fd, long uiov, long iovcnt);
+long lx_ioctl(long fd, long req, long arg);
+
+/* memory.c */
+long lx_brk(long req);
+long lx_mmap(long addr, long len, long prot, long flags, long fd, long off);
+long lx_munmap(long addr, long len);
+long lx_mprotect(long addr, long len, long prot);
+
+/* signal.c: accepted, never delivered */
+long lx_rt_sigaction(long sig, long act, long oact, long sigsetsize);
+long lx_rt_sigprocmask(long how, long set, long oset, long sigsetsize);
+
+/* process.c */
+long lx_arch_prctl(long code, long addr);
+long lx_uname(long uaddr);
+
+/* loader.c: the image and the start-up stack a Linux _start expects */
+int lx_load(uint64_t cr3, const void *image, size_t len,
+	    uint64_t *entry, uint64_t *sp);
+
+#endif /* LINUX_BOLT_H */

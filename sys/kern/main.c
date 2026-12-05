@@ -61,6 +61,7 @@ static void boot_main(void)
 
 	pic_init();
 	sse_init();
+	ulx_random_init();
 	syscall_init();
 	pci_init();
 

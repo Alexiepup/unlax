@@ -92,6 +92,7 @@ KSYM(ulx_current_pid);
 KSYM(ulx_write_user);
 KSYM(ulx_user_map_zero);
 KSYM(ulx_map_zero_in);
+KSYM(ulx_random_bytes);
 KSYM(ulx_user_unmap);
 KSYM(ulx_proc_set_fs_base);
 KSYM(ulx_proc_fs_base);

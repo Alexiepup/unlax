@@ -18,6 +18,7 @@ void boot_each_available_range(void (*fn)(uint64_t base, uint64_t len));
 
 /* ---- physical memory (pmm.c) ---- */
 void     pmm_init(void);
+void     ulx_random_init(void);   /* random.c: seeds the generator */
 void     pmm_reserve(uint64_t start, uint64_t end);
 uint64_t pmm_alloc(void);
 uint64_t pmm_alloc_zeroed(void);

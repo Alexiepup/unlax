@@ -198,6 +198,8 @@ int  ulx_current_pid(void);
 int      ulx_write_user(uint64_t cr3, uint64_t va, const void *src, size_t len);
 int      ulx_user_map_zero(uint64_t va, size_t len);
 int      ulx_map_zero_in(uint64_t cr3, uint64_t va, size_t len);
+/* Random bytes from the kernel's generator (random.c); always succeeds. */
+int      ulx_random_bytes(void *buf, size_t len);
 int      ulx_user_unmap(uint64_t va, size_t len);
 int      ulx_proc_set_fs_base(uint64_t base);
 uint64_t ulx_proc_fs_base(void);

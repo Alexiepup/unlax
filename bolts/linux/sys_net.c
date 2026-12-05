@@ -610,6 +610,8 @@ SYS(sendmsg)
 
 	if (!s)
 		return -LX_ENOTSOCK;
+	if (a2 & MSG_OOB)
+		return -LX_EOPNOTSUPP;
 	if (ulx_user_copy_in(&m, (uint64_t)a1, sizeof m) < 0)
 		return -LX_EFAULT;
 	if (m.controllen)
@@ -711,4 +713,46 @@ SYS(getsockopt)
 	default:            return -LX_ENOPROTOOPT;
 	}
 	return ulx_user_copy_out((uint64_t)a3, &v, 4) < 0 ? -LX_EFAULT : 0;
+}
+
+/* The multi-message calls: struct mmsghdr is a msghdr, then the byte count. */
+#define MMSGHDR_BYTES 64
+#define MSG_WAITFORONE 0x10000
+
+SYS(sendmmsg)
+{
+	long vlen = a2, i;
+
+	for (i = 0; i < vlen && i < 1024; i++) {
+		uint64_t at = (uint64_t)a1 + (uint64_t)i * MMSGHDR_BYTES;
+		long n = lx_sendmsg(a0, (long)at, a3, 0, 0, 0);
+		uint32_t len;
+
+		if (n < 0)
+			return i ? i : n;
+		len = (uint32_t)n;
+		if (ulx_user_copy_out(at + 56, &len, 4) < 0)
+			return i ? i : -LX_EFAULT;
+	}
+	return i;
+}
+
+/* Never blocks, so the timeout is not waited for: a short batch returns
+ * what was received, and an empty queue returns -EAGAIN. */
+SYS(recvmmsg)
+{
+	long vlen = a2, i;
+
+	for (i = 0; i < vlen && i < 1024; i++) {
+		uint64_t at = (uint64_t)a1 + (uint64_t)i * MMSGHDR_BYTES;
+		long n = lx_recvmsg(a0, (long)at, a3, 0, 0, 0);
+		uint32_t len;
+
+		if (n < 0)
+			return i ? i : n;
+		len = (uint32_t)n;
+		if (ulx_user_copy_out(at + 56, &len, 4) < 0)
+			return i ? i : -LX_EFAULT;
+	}
+	return i;
 }

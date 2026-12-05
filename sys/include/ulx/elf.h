@@ -13,8 +13,10 @@
 
 #define ET_REL      1
 #define ET_EXEC     2
+#define ET_DYN      3
 
 #define PT_LOAD     1
+#define PT_INTERP   3
 #define PF_X        1
 #define PF_W        2
 #define PF_R        4

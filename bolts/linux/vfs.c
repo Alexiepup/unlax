@@ -14,7 +14,6 @@
  */
 #include "linux.h"
 
-#define LX_VOLUME     "nvme2"
 #define FD_FIRST      3            /* 0, 1 and 2 are the standard streams */
 #define FD_MAX        128
 #define PATH_BYTES    4096

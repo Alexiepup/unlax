@@ -29,6 +29,8 @@
 #define LX_ENAMETOOLONG 36
 
 #define LX_PAGE    4096ULL
+/* The volume a Linux program's files and libraries come from (see vfs.c). */
+#define LX_VOLUME  "nvme2"
 #define LX_AT_FDCWD (-100L)
 
 /* State that every thread of one process shares.  The mode keeps a pointer

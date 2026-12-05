@@ -3,7 +3,7 @@
  * serial.c - the early console: a 16550 UART on COM1 (I/O port 0x3f8).
  *
  * QEMU routes this to the terminal with `-serial stdio`.  Userspace
- * drivers may also program the same UART; see usr/drivers/uart.
+ * drivers may also program the same UART; see examples/user/uart.
  */
 #include <ulx/kernel.h>
 #include <ulx/arch.h>

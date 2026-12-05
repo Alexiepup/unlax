@@ -8,7 +8,7 @@
 #include <ulx/abi.h>
 #include "ulx.h"
 
-#define BOLT_HELLO  SYS_BOLT_BASE   /* registered by sys/bolts/hello */
+#define BOLT_HELLO  SYS_BOLT_BASE   /* registered by examples/kernel/hello */
 
 static const char message[] = "hello from init, through the uart driver\n";
 

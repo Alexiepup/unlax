@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# unlax build.  The kernel is in sys/, the system that runs on it is in usr/.
+# unlax build.  The kernel is in sys/, the userspace runtime in usr/, bolts in
+# bolts/, and example and test programs in examples/.
 #
 #   make        build build/kernel.elf and build/initrd.img
 #   make run    boot under QEMU (serial console on this terminal)
@@ -29,21 +30,21 @@ KERNEL_S  := sys/arch/x86_64/boot.S sys/arch/x86_64/isr.S
 KERNEL_OBJ := $(addprefix $(BUILD)/,$(KERNEL_C:=.o) $(KERNEL_S:=.o))
 
 # kernel extensions: relocatable objects, loaded from the initrd
-BOLT_OBJ   := $(BUILD)/sys/bolts/hello/hello.c.o
-COMPAT_BOLT_OBJ := $(BUILD)/sys/bolts/compat-demo/compat-demo.c.o
+BOLT_OBJ   := $(BUILD)/examples/kernel/hello/hello.c.o
+COMPAT_BOLT_OBJ := $(BUILD)/examples/kernel/compat-demo/compat-demo.c.o
 # The Linux compatibility bolt (bolts/linux) is several sources.  They are
 # linked into one relocatable object, which is what the module loader takes.
 LINUX_BOLT_SRC := $(wildcard bolts/linux/*.c)
 LINUX_BOLT_OBJ := $(BUILD)/bolts/linux.o
-DRIVER_OBJ := $(BUILD)/sys/drivers/cmos/cmos.c.o
+DRIVER_OBJ := $(BUILD)/examples/kernel/cmos/cmos.c.o
 
 # userspace
 USER_LIB_OBJ := $(BUILD)/usr/lib/start.S.o $(BUILD)/usr/lib/ulx.c.o
 BIN := $(BUILD)/bin
 PROGS := init uart ticker lapic probe compat
-PROG_SRC := init=usr/init/init.c uart=usr/drivers/uart/uart.c \
-            ticker=usr/drivers/ticker/ticker.c lapic=usr/drivers/lapic/lapic.c \
-            probe=usr/probe/probe.c compat=usr/compat/compat.c
+PROG_SRC := init=examples/user/init/init.c uart=examples/user/uart/uart.c \
+            ticker=examples/user/ticker/ticker.c lapic=examples/user/lapic/lapic.c \
+            probe=examples/user/probe/probe.c compat=examples/user/compat/compat.c
 
 .PHONY: all run check clean
 all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso
@@ -60,6 +61,21 @@ $(BUILD)/sys/%.c.o: sys/%.c
 $(BUILD)/sys/%.S.o: sys/%.S
 	@mkdir -p $(dir $@)
 	$(CC) $(KFLAGS) -c $< -o $@
+
+# ---- examples: kernel-side ones are compiled like kernel code, the rest
+#      like userspace programs.  See examples/. ----
+
+$(BUILD)/examples/kernel/%.c.o: examples/kernel/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+$(BUILD)/examples/user/%.c.o: examples/user/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UFLAGS) -c $< -o $@
+
+$(BUILD)/examples/linux/%.c.o: examples/linux/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UFLAGS) -c $< -o $@
 
 # ---- bolts outside the kernel tree: compiled like kernel code, then linked ----
 
@@ -84,7 +100,7 @@ $(BUILD)/usr/%.S.o: usr/%.S
 # A real Linux program: an ordinary C program built with musl (static).
 MUSL_CC ?= musl-gcc
 LINUX_MUSL_BIN := $(BIN)/linux-musl.elf
-$(LINUX_MUSL_BIN): usr/linux/musl-hello.c
+$(LINUX_MUSL_BIN): examples/linux/musl-hello.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
 
@@ -96,15 +112,15 @@ LUA_BIN := $(BIN)/linux-lua.elf
 ifneq ($(LUA_SRC),)
 $(LUA_SRC)/src/liblua.a:
 	$(MAKE) -C $(LUA_SRC) posix CC=$(MUSL_CC) MYLDFLAGS=-static
-$(LUA_BIN): usr/linux/lua-run.c $(LUA_SRC)/src/liblua.a
+$(LUA_BIN): examples/linux/lua-run.c $(LUA_SRC)/src/liblua.a
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -no-pie -O2 -Wall -I $(LUA_SRC)/src -o $@ \
-	    usr/linux/lua-run.c $(LUA_SRC)/src/liblua.a -lm
+	    examples/linux/lua-run.c $(LUA_SRC)/src/liblua.a -lm
 endif
 
 # A Linux-ABI program has its own _start and no unlax runtime, so it links alone.
 LINUX_BIN := $(BIN)/linux-hello.elf
-$(LINUX_BIN): $(BUILD)/usr/linux/hello.c.o usr/lib/user.ld
+$(LINUX_BIN): $(BUILD)/examples/linux/hello.c.o usr/lib/user.ld
 	@mkdir -p $(dir $@)
 	$(LD) -T usr/lib/user.ld -nostdlib -static -z max-page-size=4096 -z noexecstack \
 	      -o $@ $<

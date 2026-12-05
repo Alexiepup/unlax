@@ -221,9 +221,9 @@ int ulx_write_user(uint64_t cr3, uint64_t va, const void *src, size_t len)
 	return 0;
 }
 
-/* Make the pages covering [va, va+len) present in the calling process.
- * New pages are zeroed; pages already present are left as they are. */
-int ulx_user_map_zero(uint64_t va, size_t len)
+/* Make the pages covering [va, va+len) present in address space cr3.  New
+ * pages are zeroed; pages already present are left as they are. */
+int ulx_map_zero_in(uint64_t cr3, uint64_t va, size_t len)
 {
 	uint64_t end;
 
@@ -231,12 +231,18 @@ int ulx_user_map_zero(uint64_t va, size_t len)
 		return -1;
 	end = ALIGN_UP(va + len, PAGE_SIZE);
 	for (uint64_t a = va & ~(uint64_t)(PAGE_SIZE - 1); a < end; a += PAGE_SIZE) {
-		if (vm_translate(cur_proc->cr3, a))
+		if (vm_translate(cr3, a))
 			continue;
-		if (vm_map_user_page(cur_proc->cr3, a, NULL) < 0)
+		if (vm_map_user_page(cr3, a, NULL) < 0)
 			return -1;
 	}
 	return 0;
+}
+
+/* The same, in the calling process. */
+int ulx_user_map_zero(uint64_t va, size_t len)
+{
+	return ulx_map_zero_in(cur_proc->cr3, va, len);
 }
 
 /* Unmap the pages covering [va, va+len) in the calling process and free them. */

@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# unlax build.  The kernel is in sys/, the system that runs on it is in usr/.
+#
+#   make        build build/kernel.elf and build/initrd.img
+#   make run    boot under QEMU (serial console on this terminal)
+#   make check  boot under QEMU and verify the boot log
+#   make clean  remove build/
+
+CC    ?= gcc
+LD    ?= ld
+PY    ?= python3
+QEMU  ?= qemu-system-x86_64
+BUILD := build
+
+CWARN := -Wall -Wextra -Wno-unused-parameter
+
+# common flags: freestanding, no SSE (the kernel never enables it), no PIC
+COMMON := -std=gnu11 -O2 -g -ffreestanding -fno-stack-protector \
+          -fno-pic -fno-pie -fno-common -fno-asynchronous-unwind-tables \
+          -fno-tree-loop-distribute-patterns -mgeneral-regs-only \
+          -MMD -MP $(CWARN)
+
+KFLAGS := $(COMMON) -mcmodel=kernel -mno-red-zone -I sys/include
+UFLAGS := $(COMMON) -mcmodel=small -I sys/include -I usr/lib
+
+KERNEL_C  := $(shell find sys/kern sys/arch sys/lib -name '*.c')
+KERNEL_S  := sys/arch/x86_64/boot.S sys/arch/x86_64/isr.S
+KERNEL_OBJ := $(addprefix $(BUILD)/,$(KERNEL_C:=.o) $(KERNEL_S:=.o))
+
+# kernel extensions: relocatable objects, loaded from the initrd
+BOLT_OBJ   := $(BUILD)/sys/bolts/hello/hello.c.o
+DRIVER_OBJ := $(BUILD)/sys/drivers/cmos/cmos.c.o
+
+# userspace
+USER_LIB_OBJ := $(BUILD)/usr/lib/start.S.o $(BUILD)/usr/lib/ulx.c.o
+BIN := $(BUILD)/bin
+PROGS := init uart ticker
+PROG_SRC := init=usr/init/init.c uart=usr/drivers/uart/uart.c \
+            ticker=usr/drivers/ticker/ticker.c
+
+.PHONY: all run check clean
+all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso
+
+# ---- kernel ----
+
+$(BUILD)/kernel.elf: $(KERNEL_OBJ) sys/linker.ld
+	$(LD) -T sys/linker.ld -nostdlib -z max-page-size=4096 -z noexecstack -z separate-code -o $@ $(KERNEL_OBJ)
+
+$(BUILD)/sys/%.c.o: sys/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+$(BUILD)/sys/%.S.o: sys/%.S
+	@mkdir -p $(dir $@)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+# ---- userspace ----
+
+$(BUILD)/usr/%.c.o: usr/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UFLAGS) -c $< -o $@
+
+$(BUILD)/usr/%.S.o: usr/%.S
+	@mkdir -p $(dir $@)
+	$(CC) $(UFLAGS) -c $< -o $@
+
+define PROG_RULE
+$(BIN)/$(1).elf: $(BUILD)/$(patsubst $(1)=%,%,$(filter $(1)=%,$(PROG_SRC))).o $(USER_LIB_OBJ) usr/lib/user.ld
+	@mkdir -p $$(dir $$@)
+	$(LD) -T usr/lib/user.ld -nostdlib -static -z max-page-size=4096 -z noexecstack \
+	      -o $$@ $$< $(USER_LIB_OBJ)
+endef
+$(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
+
+# ---- initrd: userspace drivers, then kernel extensions, then init ----
+
+$(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
+                     $(BIN)/init.elf $(BOLT_OBJ) $(DRIVER_OBJ)
+	$(PY) sys/tools/mkinitrd.py $@ \
+	    userdrv:uart=$(BIN)/uart.elf \
+	    userdrv:ticker=$(BIN)/ticker.elf \
+	    bolt:hello=$(BOLT_OBJ) \
+	    driver:cmos-rtc=$(DRIVER_OBJ) \
+	    init:init=$(BIN)/init.elf
+
+# ---- bootable image: GRUB loads kernel.elf (Multiboot 2) and the initrd ----
+
+GRUB_MKRESCUE ?= $(or $(shell command -v grub2-mkrescue),$(shell command -v grub-mkrescue))
+
+$(BUILD)/unlax.iso: $(BUILD)/kernel.elf $(BUILD)/initrd.img sys/grub/grub.cfg
+	rm -rf $(BUILD)/iso
+	mkdir -p $(BUILD)/iso/boot/grub
+	cp $(BUILD)/kernel.elf $(BUILD)/iso/boot/kernel.elf
+	cp $(BUILD)/initrd.img $(BUILD)/iso/boot/initrd.img
+	cp sys/grub/grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) -o $@ $(BUILD)/iso
+
+# ---- running ----
+
+QEMU_ARGS := -m 128M -no-reboot -display none \
+             -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+             -cdrom $(BUILD)/unlax.iso -boot d
+
+run: all
+	$(QEMU) $(QEMU_ARGS) -serial stdio
+
+# The kernel powers off through isa-debug-exit with code 0, which QEMU
+# reports as exit status 1.  Anything else is a failure.
+check: all
+	@set -e; rc=0; \
+	timeout 120 $(QEMU) $(QEMU_ARGS) -serial file:$(BUILD)/serial.log || rc=$$?; \
+	if [ $$rc -ne 1 ]; then cat $(BUILD)/serial.log; echo "check: QEMU exit $$rc"; exit 1; fi; \
+	fail=0; \
+	for pat in \
+	  "unlax kernel starting" \
+	  "started uart (pid 1, driver)" \
+	  "userspace driver owns COM1" \
+	  "loaded bolt 'hello'" \
+	  "loaded driver 'cmos-rtc'" \
+	  "rtc: " \
+	  "\[bolt:hello\] called with 41" \
+	  "\[init\] bolt syscall returned 42" \
+	  "\[ticker\] tick 3" \
+	  "\[init\] ticker finished" \
+	  "powering off"; do \
+	    if ! grep -q -- "$$pat" $(BUILD)/serial.log; then \
+	      echo "check: missing: $$pat"; fail=1; \
+	    fi; \
+	done; \
+	if [ $$fail -ne 0 ]; then cat $(BUILD)/serial.log; exit 1; fi; \
+	echo "check: boot log OK"
+
+clean:
+	rm -rf $(BUILD)
+
+-include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

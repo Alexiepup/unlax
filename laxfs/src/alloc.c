@@ -5,7 +5,7 @@
  * Both indexes are kept sorted. Every change goes through pos_* and size_*
  * helpers so the two indexes always describe the same runs.
  */
-#include <string.h>
+#include <laxfs/port.h>
 #include <laxfs/alloc.h>
 
 static int size_less(struct laxfs_run a, struct laxfs_run b)

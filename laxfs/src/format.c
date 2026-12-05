@@ -6,7 +6,7 @@
  * DESIGN.md. Nothing here allocates memory or calls an operating-system
  * service.
  */
-#include <string.h>
+#include <laxfs/port.h>
 #include <laxfs/crc32c.h>
 #include <laxfs/format.h>
 

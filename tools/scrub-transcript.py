@@ -23,6 +23,8 @@ GENERIC = [
     (re.compile(r'gh[pousr]_[A-Za-z0-9]{20,}'), '[token]'),
     (re.compile(r'sk-[A-Za-z0-9_-]{20,}'), '[token]'),
     (re.compile(r'AKIA[0-9A-Z]{16}'), '[token]'),
+    (re.compile(r'https?://claude\.ai/\S*'), '[link]'),
+    (re.compile(r'session_[0-9A-Za-z]{16,}'), '[session]'),
 ]
 
 

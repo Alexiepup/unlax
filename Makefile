@@ -37,6 +37,12 @@ COMPAT_BOLT_OBJ := $(BUILD)/examples/kernel/compat-demo/compat-demo.c.o
 LINUX_BOLT_SRC := $(wildcard bolts/linux/*.c)
 LINUX_BOLT_OBJ := $(BUILD)/bolts/linux.o
 DRIVER_OBJ := $(BUILD)/examples/kernel/cmos/cmos.c.o
+# The NVMe host driver (drivers/nvme) is several sources linked into one object.
+NVME_SRC := $(wildcard drivers/nvme/*.c)
+NVME_OBJ := $(BUILD)/drivers/nvme.o
+BLOCKCHECK_OBJ := $(BUILD)/examples/kernel/blockcheck/blockcheck.c.o
+# A raw disk image for the NVMe controller; `make check` reads and writes it.
+DISK := $(BUILD)/disk.img
 
 # userspace
 USER_LIB_OBJ := $(BUILD)/usr/lib/start.S.o $(BUILD)/usr/lib/ulx.c.o
@@ -47,7 +53,7 @@ PROG_SRC := init=examples/user/init/init.c uart=examples/user/uart/uart.c \
             probe=examples/user/probe/probe.c compat=examples/user/compat/compat.c
 
 .PHONY: all run check clean
-all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso
+all: $(BUILD)/kernel.elf $(BUILD)/initrd.img $(BUILD)/unlax.iso $(DISK)
 
 # ---- kernel ----
 
@@ -76,6 +82,20 @@ $(BUILD)/examples/user/%.c.o: examples/user/%.c
 $(BUILD)/examples/linux/%.c.o: examples/linux/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(UFLAGS) -c $< -o $@
+
+# ---- drivers outside the kernel tree: compiled like kernel code, then linked ----
+
+$(BUILD)/drivers/%.c.o: drivers/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+$(NVME_OBJ): $(patsubst drivers/%.c,$(BUILD)/drivers/%.c.o,$(NVME_SRC))
+	@mkdir -p $(dir $@)
+	$(LD) -r -o $@ $^
+
+$(DISK):
+	@mkdir -p $(dir $@)
+	dd if=/dev/zero of=$@ bs=1M count=16 status=none
 
 # ---- bolts outside the kernel tree: compiled like kernel code, then linked ----
 
@@ -139,7 +159,8 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
                      $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
-                     $(LINUX_BOLT_OBJ) $(DRIVER_OBJ) $(if $(LUA_SRC),$(LUA_BIN))
+                     $(LINUX_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
+                     $(if $(LUA_SRC),$(LUA_BIN))
 	$(PY) sys/tools/mkinitrd.py $@ \
 	    userdrv:uart@io=3f8-3ff=$(BIN)/uart.elf \
 	    userdrv:ticker@irq=0=$(BIN)/ticker.elf \
@@ -148,6 +169,8 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    bolt:compat-demo=$(COMPAT_BOLT_OBJ) \
 	    bolt:linux-compat=$(LINUX_BOLT_OBJ) \
 	    driver:cmos-rtc=$(DRIVER_OBJ) \
+	    driver:nvme=$(NVME_OBJ) \
+	    driver:blockcheck=$(BLOCKCHECK_OBJ) \
 	    init:probe=$(BIN)/probe.elf \
 	    init:compat@compat=demo=$(BIN)/compat.elf \
 	    init:probe@compat=nope=$(BIN)/probe.elf \
@@ -172,6 +195,8 @@ $(BUILD)/unlax.iso: $(BUILD)/kernel.elf $(BUILD)/initrd.img sys/grub/grub.cfg
 
 QEMU_ARGS := -m 128M -no-reboot -display none \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+             -drive file=$(DISK),format=raw,if=none,id=disk0 \
+             -device nvme,serial=unlax0,drive=disk0 \
              -cdrom $(BUILD)/unlax.iso -boot d
 
 run: all
@@ -197,6 +222,12 @@ check: all
 	  "loaded bolt 'hello'" \
 	  "loaded driver 'cmos-rtc'" \
 	  "rtc: " \
+	  "pci: [0-9]* functions" \
+	  "loaded driver 'nvme'" \
+	  "nvme0: QEMU NVMe Ctrl" \
+	  "block: registered 'nvme0'" \
+	  "loaded driver 'blockcheck'" \
+	  "blockcheck: nvme0 round trip ok" \
 	  "\[bolt:hello\] called with 41" \
 	  "\[init\] bolt syscall returned 42" \
 	  "\[ticker\] tick 3" \
@@ -235,6 +266,8 @@ check: all
 	    fi; \
 	done; \
 	if [ $$fail -ne 0 ]; then cat $(BUILD)/serial.log; exit 1; fi; \
+	if ! grep -a -q "unlax blockcheck" $(DISK); then \
+	  echo "check: the marker did not reach $(DISK)"; exit 1; fi; \
 	echo "check: boot log OK"
 
 clean:

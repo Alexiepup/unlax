@@ -119,12 +119,149 @@ static long put_u32(uint64_t uaddr, uint32_t v)
 
 /* ---- process identity and groups ---- */
 
-/* No parent is recorded, and fork is not provided, so no child exists. */
-REFUSE(fork, LX_ENOSYS)
-REFUSE(vfork, LX_ENOSYS)
-REFUSE(execve, LX_ENOSYS)
-REFUSE(execveat, LX_ENOSYS)
 REFUSE(getppid, LX_ENOSYS)
+
+/* ---- making and running processes ---- */
+
+/* fork: the child is a copy of the caller (see ulx_proc_fork).  The child
+ * returns 0 and the caller gets the child's pid. */
+SYS(fork)
+{
+	int rc;
+
+	(void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+	rc = ulx_proc_fork();
+	if (rc >= 0)
+		return rc;
+	return rc == ULX_ENOSYS ? -LX_ENOSYS : -LX_ENOMEM;
+}
+
+/* vfork is fork.  The parent is not suspended until the child execs or
+ * exits, as Linux's vfork does, so a program that runs vfork and then
+ * writes to memory the child shares would see a difference.  Children here
+ * always have copies, which a program that execs or exits at once does not
+ * notice. */
+SYS(vfork)
+{
+	return lx_fork(a0, a1, a2, a3, a4, a5);
+}
+
+#define EXEC_PATH_MAX 4096
+#define ARG_MAX_BYTES (32u << 10)   /* argv and envp strings together */
+#define ARG_MAX_STRINGS 1024
+#define LX_ENOEXEC    8
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_EMPTY_PATH       0x1000
+
+/* One exec at a time: the kernel does not block in a call, so these serve
+ * every call (as vfs.c's buffers do). */
+static char exec_path[EXEC_PATH_MAX];
+static char exec_strs[ARG_MAX_BYTES];
+
+/* Copy the NUL-terminated string at uaddr into dst (room bytes).  Returns
+ * its length, or -errno: too_long if it does not fit, EFAULT if unreadable. */
+static long copy_cstr(uint64_t uaddr, char *dst, size_t room, long too_long)
+{
+	for (size_t i = 0; i < room; i++) {
+		if (ulx_user_copy_in(&dst[i], uaddr + i, 1) < 0)
+			return -LX_EFAULT;
+		if (dst[i] == '\0')
+			return (long)i;
+	}
+	return -too_long;
+}
+
+/* Copy the NULL-terminated vector of strings at uvec onto exec_strs, from
+ * offset *used.  Returns the number of strings, or -errno. */
+static long copy_vector(uint64_t uvec, size_t *used)
+{
+	if (!uvec)
+		return 0;
+	for (long n = 0; ; n++) {
+		uint64_t uptr;
+		long len;
+
+		if (ulx_user_copy_in(&uptr, uvec + 8 * (uint64_t)n, sizeof uptr) < 0)
+			return -LX_EFAULT;
+		if (uptr == 0)
+			return n;
+		if (n == ARG_MAX_STRINGS)
+			return -LX_E2BIG;
+		len = copy_cstr(uptr, exec_strs + *used, ARG_MAX_BYTES - *used, LX_E2BIG);
+		if (len < 0)
+			return len;
+		*used += (size_t)len + 1;
+	}
+}
+
+/* The one exec path: the program is read from the volume (an absolute
+ * path, or one from the root), and the image replaces the caller's. */
+static long exec_program(uint64_t upath, uint64_t uargv, uint64_t uenvp)
+{
+	struct ulx_exec_args args;
+	struct lx_mm *mm;
+	uint8_t *img = NULL;
+	size_t len = 0, used = 0;
+	long argc, envc, rc;
+
+	rc = copy_cstr(upath, exec_path, sizeof exec_path, LX_ENAMETOOLONG);
+	if (rc < 0)
+		return rc;
+	argc = copy_vector(uargv, &used);
+	if (argc < 0)
+		return argc;
+	envc = copy_vector(uenvp, &used);
+	if (envc < 0)
+		return envc;
+	mm = lx_mm();                  /* made now, so a failure later changes nothing */
+	if (!mm)
+		return -LX_ENOMEM;
+	if (lx_read_file(exec_path, &img, &len) != 0)
+		return -LX_ENOENT;
+
+	args.argc = (uint32_t)argc;
+	args.envc = (uint32_t)envc;
+	args.strs = exec_strs;
+	args.len = used;
+	rc = ulx_proc_exec(img, len, &args);
+	ulx_free_pages(img, (len + LX_PAGE - 1) / LX_PAGE);
+	if (rc == ULX_ENOMEM)
+		return -LX_ENOMEM;
+	if (rc < 0)
+		return -LX_ENOEXEC;
+
+	/* The new image has a new address space, so the old brk and mmap state
+	 * is void.  Descriptors and credentials carry over. */
+	mm->brk = 0;
+	mm->mmap = 0;
+	mm->init = 0;
+	return 0;
+}
+
+SYS(execve)
+{
+	(void)a3; (void)a4; (void)a5;
+	return exec_program((uint64_t)a0, (uint64_t)a1, (uint64_t)a2);
+}
+
+SYS(execveat)
+{
+	uint8_t first = 0;
+	long flags = a4;
+
+	(void)a5;
+	if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+		return -LX_EINVAL;
+	if (flags & AT_EMPTY_PATH)      /* running an open file: not supported */
+		return -LX_ENOSYS;
+	if (a0 != LX_AT_FDCWD) {        /* a relative path to an open directory */
+		if (ulx_user_copy_in(&first, (uint64_t)a1, 1) < 0)
+			return -LX_EFAULT;
+		if (first != '/')
+			return -LX_ENOSYS;
+	}
+	return exec_program((uint64_t)a1, (uint64_t)a2, (uint64_t)a3);
+}
 
 /* ---- waiting for children ---- */
 

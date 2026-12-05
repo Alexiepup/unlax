@@ -63,6 +63,12 @@ The numbers, registers and `-errno` returns follow the Linux tree's
 | 285 | fallocate       | `-EBADF`: not open for writing                         |
 | 302 | prlimit64       | fixed limits (stack 8 MiB, 131 descriptors); a new limit is ignored |
 | 318 | getrandom       | bytes from the kernel's generator (`sys/kern/random.c`) |
+| 57  | fork            | a copy of the process (memory, mode state); child returns 0 |
+| 58  | vfork           | as fork: the parent is not suspended, and the child's writes are not shared |
+| 59  | execve          | the program is read from the volume; argv and envp are passed; the descriptors stay open |
+| 322 | execveat        | as execve for `AT_FDCWD` or an absolute path; `AT_EMPTY_PATH` and other directories `-ENOSYS` |
+| 61  | wait4           | sleeps until a child exits; `WNOHANG`; `-ECHILD` when none is left; pid 0 or below -1 `-EINVAL` |
+| 247 | waitid          | as wait4, for exited children (`WEXITED`); process groups and pidfds `-EINVAL` |
 | 39  | getpid          | the process's pid                                      |
 | 60  | exit            | ends the process                                       |
 | 63  | uname           | sysname `Linux`, machine `x86_64`                      |

@@ -164,6 +164,12 @@ $(LINUX_VOLUME_BIN): examples/linux/volume.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -no-pie -O2 -Wall -o $@ $<
 
+# POSIX threads: mutexes, condition variables, joins, shared memory and files.
+LINUX_THREADS_BIN := $(BIN)/linux-threads.elf
+$(LINUX_THREADS_BIN): examples/linux/threads.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -no-pie -O2 -Wall -pthread -o $@ $<
+
 # Optional: a real Lua 5.5 interpreter library, built with musl.  Give the
 # Lua source tree with LUA_SRC=/path/to/lua-5.5.1 and the build adds a
 # Lua-running program to the initrd and checks its output.
@@ -198,7 +204,7 @@ $(foreach p,$(PROGS),$(eval $(call PROG_RULE,$(p))))
 # Grant lists (after "@") are documented in sys/include/ulx/abi.h.
 $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
                      $(BIN)/lapic.elf $(BIN)/probe.elf $(BIN)/compat.elf \
-                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
+                     $(BIN)/init.elf $(LINUX_BIN) $(LINUX_MUSL_BIN) $(LINUX_VOLUME_BIN) $(LINUX_THREADS_BIN) $(BOLT_OBJ) $(COMPAT_BOLT_OBJ) \
                      $(LINUX_BOLT_OBJ) $(DRIVER_OBJ) $(NVME_OBJ) $(BLOCKCHECK_OBJ) \
                      $(LAXCHECK_OBJ) \
                      $(if $(LUA_SRC),$(LUA_BIN))
@@ -219,6 +225,7 @@ $(BUILD)/initrd.img: sys/tools/mkinitrd.py $(BIN)/uart.elf $(BIN)/ticker.elf \
 	    init:linux-hello@compat=linux=$(LINUX_BIN) \
 	    init:linux-musl@compat=linux=$(LINUX_MUSL_BIN) \
 	    init:linux-volume@compat=linux=$(LINUX_VOLUME_BIN) \
+	    init:linux-threads@compat=linux=$(LINUX_THREADS_BIN) \
 	    $(if $(LUA_SRC),init:linux-lua@compat=linux=$(LUA_BIN)) \
 	    init:init=$(BIN)/init.elf
 
@@ -325,6 +332,17 @@ check: all
 	  "volume: write refused, read-only" \
 	  "volume: all checks passed" \
 	  "linux-volume (pid [0-9]*) exited with status 0" \
+	  "started linux-threads (pid [0-9]*, compat linux)" \
+	  "threads: mutex counter reached 40000 ok" \
+	  "threads: each thread's buffer kept its own bytes ok" \
+	  "threads: threads report the process pid ok" \
+	  "threads: each thread has its own tid ok" \
+	  "threads: threads share the file main opened ok" \
+	  "threads: condition variable woke the waiter ok" \
+	  "threads: timed wait expired after its deadline ok" \
+	  "threads: join returned the thread's value ok" \
+	  "threads: all checks passed" \
+	  "linux-threads (pid [0-9]*) exited with status 0" \
 	  $(LUA_CHECK) \
 	  "\[lapic\] version 0x" \
 	  "general protection in probe" \

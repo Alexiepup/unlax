@@ -14,7 +14,8 @@ source file carries an SPDX line saying "or later".
 Boot, in order (`sys/kern/main.c`):
 
 1. CPU and memory: GDT and TSS, IDT, physical memory from the bootloader's
-   memory map, and a move to a high-half stack.
+   memory map, and a move to a high-half stack. Then the PCI bus is scanned
+   once (`sys/arch/x86_64/pci.c`).
 2. **Userspace drivers.** Every `userdrv` entry in the initrd becomes a
    process. It can touch only what its boot manifest grants: I/O ports,
    IRQ lines and device memory (see the grant syntax in `include/ulx/abi.h`).
@@ -23,7 +24,8 @@ Boot, in order (`sys/kern/main.c`):
      calls, numbered 64 to 255, through `ulx_syscall_register()`. Nothing
      else may touch the syscall table.
    - **drivers** (`ULX_DRIVER`) are ordinary kernel drivers. They use the
-     general kernel API: IRQ lines, page allocation and logging.
+     general kernel API: IRQ lines, PCI devices, block devices, page
+     allocation and logging. The NVMe driver is one (`drivers/nvme`).
 4. **init programs** become ordinary processes.
 5. The scheduler starts: round-robin and preemptive, 100 Hz PIT tick.
    When every ordinary program has exited, the machine powers off.
@@ -43,10 +45,11 @@ Everything else is either a bolt or a userspace program.
       include/ulx/              public headers: abi.h is the userspace contract,
                                 module.h is the bolt/driver API
       arch/x86_64/              boot.S (32 to 64-bit entry), isr.S (trap entry and
-                                context switch), gdt, idt, pic/PIT, serial
+                                context switch), gdt, idt, pic/PIT, serial, pci
       kern/                     main, proc/sched, trap, irq, ipc, syscall, vm, pmm,
                                 elf (user programs), module (bolts/drivers), initrd,
-                                ksyms (exported symbols for modules)
+                                block (block device registry), ksyms (exported
+                                symbols for modules)
       lib/                      freestanding string functions
       grub/grub.cfg             boot menu (Multiboot 2)
       tools/mkinitrd.py        packs the boot archive
@@ -65,6 +68,9 @@ Everything else is either a bolt or a userspace program.
       user/probe/               program with no grants; the kernel stops it on a port access
       user/compat/              program that runs under the "demo" compatibility mode
       linux/                    Linux-ABI test programs, run under the "linux" mode
+    drivers/
+      nvme/                     NVMe host driver: registers each controller's namespace
+                                as a block device (nvme0, nvme1, ...)
 
 ## Build and run
 
@@ -92,6 +98,33 @@ to a port outside the bitmap is a general protection fault, and the kernel
 ends the process.
 
 Unloading modules (`module_unload`) is limited to driver processes.
+
+## PCI and block devices
+
+The kernel scans every PCI bus once at boot and records each function with
+its class code and its decoded base address registers. A driver asks for a
+device by class (`ulx_pci_find`), turns on memory decoding and bus mastering
+(`ulx_pci_enable`), and maps a memory BAR (`ulx_pci_map_bar`). The mapping is
+uncached and lives in the device window, which is never freed.
+
+A block device is a driver-owned `struct ulx_block_dev` with a sector size,
+a sector count and three operations: read, write and flush. The driver
+registers it with `ulx_block_register` while its module loads. Consumers
+find it by name (`ulx_block_lookup`) and call `ulx_block_read`,
+`ulx_block_write` or `ulx_block_flush`. The kernel checks that the device is
+still registered and that the range lies inside it before the driver sees
+the request. Buffers are ordinary kernel memory, so a driver copies through
+its own DMA buffers. A module that owns a device cannot be unloaded.
+
+The NVMe driver (`drivers/nvme`) polls for completions instead of taking
+interrupts, and runs one command at a time per controller. Each data
+transfer goes through a 128 KiB physically contiguous bounce buffer. It
+uses one admin queue and one I/O queue of up to 64 entries, and supports
+512-byte to 4 KiB sectors.
+
+`make check` runs QEMU with a 16 MiB NVMe disk at `build/disk.img`. The
+`blockcheck` example writes a pattern across a command boundary, reads it
+back, and checks that a request past the end is refused.
 
 ## Compatibility modes
 
@@ -137,6 +170,9 @@ and FS state, and memory helpers for modes.
 - **User pages are readable, writable and executable.** The kernel does not
   enforce W^X or NX. That fits the project's stated goal of not prioritising
   security, but it is a choice, not an oversight.
+- **Block devices are synchronous.** A request returns when the device has
+  answered, and at most eight devices can be registered. Consumers see only
+  sector-sized requests; there is no page cache and no request queue yet.
 - **Single CPU.** The scheduler and the interrupt path assume one processor.
   SMP needs per-CPU state, locks and an APIC setup. Not started.
 - **The kernel is non-preemptive.** Interrupts are off while the kernel runs,

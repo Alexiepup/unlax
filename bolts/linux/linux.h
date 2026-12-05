@@ -12,6 +12,8 @@
 #include <ulx/abi.h>
 #include <ulx/module.h>
 #include <ulx/elf.h>
+#include "nr.h"
+#include "syscalls.h"
 
 /* negated errno values, as Linux returns them in %rax */
 #define LX_ENOENT   2
@@ -27,6 +29,7 @@
 #define LX_ENOTTY  25
 #define LX_EROFS   30
 #define LX_ENAMETOOLONG 36
+#define LX_ENOSYS  38
 #define LX_ERANGE  34
 
 #define LX_PAGE    4096ULL
@@ -97,5 +100,8 @@ long lx_prlimit64(long resource, long uold);
 /* loader.c: the image and the start-up stack a Linux _start expects */
 int lx_load(uint64_t cr3, const void *image, size_t len,
 	    uint64_t *entry, uint64_t *sp);
+
+/* mode.c: log a call the mode does not implement, once per number */
+void lx_note_unimplemented(long nr);
 
 #endif /* LINUX_BOLT_H */

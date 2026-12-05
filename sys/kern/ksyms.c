@@ -75,6 +75,7 @@ KSYM(ulx_irq_enable);
 KSYM(ulx_alloc_pages);
 KSYM(ulx_free_pages);
 KSYM(ulx_compat_register);
+KSYM(ulx_compat_extend);
 KSYM(ulx_user_copy_in);
 KSYM(ulx_user_copy_out);
 KSYM(ulx_proc_load_elf);

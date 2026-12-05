@@ -204,6 +204,7 @@ uintptr_t ksym_lookup(const char *name);
 const struct ulx_compat *compat_find(const char *name, size_t n);
 void compat_drop_owner(const void *owner);
 int  compat_owner_busy(const void *owner);
+ulx_compat_ext_fn compat_extension(const struct ulx_compat *mode, long nr);
 
 /* ---- initrd (initrd.c) ---- */
 enum initrd_kind {

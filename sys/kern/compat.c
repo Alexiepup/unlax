@@ -18,6 +18,7 @@
 #include "kern.h"
 
 #define COMPAT_SLOTS 4
+#define COMPAT_EXTS  16
 
 struct compat_slot {
 	bool              used;
@@ -26,6 +27,17 @@ struct compat_slot {
 };
 
 static struct compat_slot slots[COMPAT_SLOTS];
+
+/* Extensions: a bolt's handler for one system call of a mode. */
+struct compat_ext {
+	bool                used;
+	const void         *owner;       /* the module that made it */
+	const struct ulx_compat *mode;   /* the slot's mode, by address */
+	long                nr;
+	ulx_compat_ext_fn   fn;
+};
+
+static struct compat_ext exts[COMPAT_EXTS];
 
 int ulx_compat_register(const struct ulx_compat *mode)
 {
@@ -71,11 +83,57 @@ const struct ulx_compat *compat_find(const char *name, size_t n)
 	return NULL;
 }
 
+int ulx_compat_extend(const char *name, long nr, ulx_compat_ext_fn fn)
+{
+	const void *owner = module_loading_owner();
+	const struct ulx_compat *mode;
+	struct compat_ext *free_ext = NULL;
+
+	if (module_loading_kind() != ULX_BOLT || !owner || !fn || !name)
+		return -1;
+	mode = compat_find(name, strlen(name));
+	if (!mode)
+		return -1;
+	for (unsigned i = 0; i < COMPAT_EXTS; i++) {
+		struct compat_ext *e = &exts[i];
+
+		if (e->used) {
+			if (e->mode == mode && e->nr == nr)
+				return -1;
+		} else if (!free_ext) {
+			free_ext = e;
+		}
+	}
+	if (!free_ext)
+		return -1;
+	free_ext->used = true;
+	free_ext->owner = owner;
+	free_ext->mode = mode;
+	free_ext->nr = nr;
+	free_ext->fn = fn;
+	return 0;
+}
+
+ulx_compat_ext_fn compat_extension(const struct ulx_compat *mode, long nr)
+{
+	for (unsigned i = 0; i < COMPAT_EXTS; i++) {
+		const struct compat_ext *e = &exts[i];
+
+		if (e->used && e->mode == mode && e->nr == nr)
+			return e->fn;
+	}
+	return NULL;
+}
+
 void compat_drop_owner(const void *owner)
 {
 	for (unsigned i = 0; i < COMPAT_SLOTS; i++) {
 		if (slots[i].used && slots[i].owner == owner)
 			memset(&slots[i], 0, sizeof(slots[i]));
+	}
+	for (unsigned i = 0; i < COMPAT_EXTS; i++) {
+		if (exts[i].used && exts[i].owner == owner)
+			memset(&exts[i], 0, sizeof(exts[i]));
 	}
 }
 
@@ -90,6 +148,17 @@ int compat_owner_busy(const void *owner)
 			continue;
 		for (int j = 0; j < MAX_PROCS; j++) {
 			if (procs[j].state != PROC_UNUSED && procs[j].compat == &s->mode)
+				return 1;
+		}
+	}
+	/* An extension is in use by the processes of its mode. */
+	for (unsigned i = 0; i < COMPAT_EXTS; i++) {
+		const struct compat_ext *e = &exts[i];
+
+		if (!e->used || e->owner != owner)
+			continue;
+		for (int j = 0; j < MAX_PROCS; j++) {
+			if (procs[j].state != PROC_UNUSED && procs[j].compat == e->mode)
 				return 1;
 		}
 	}

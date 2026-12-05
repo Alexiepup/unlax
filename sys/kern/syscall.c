@@ -307,9 +307,15 @@ long syscall_dispatch(unsigned nr, long a0, long a1, long a2,
 		      long a3, long a4, long a5)
 {
 	/* A process in a compatibility mode gets the mode's table, and the
-	 * core and bolt tables are not consulted for it at all. */
-	if (cur_proc->compat)
+	 * core and bolt tables are not consulted for it at all.  A bolt may
+	 * have extended the mode for this call (ulx_compat_extend). */
+	if (cur_proc->compat) {
+		ulx_compat_ext_fn ext = compat_extension(cur_proc->compat, (long)nr);
+
+		if (ext)
+			return ext(a0, a1, a2, a3, a4, a5);
 		return cur_proc->compat->syscall((long)nr, a0, a1, a2, a3, a4, a5);
+	}
 	if (nr >= SYS_TABLE_SIZE || !sys_table[nr].fn)
 		return ULX_ENOSYS;
 	return sys_table[nr].fn(a0, a1, a2, a3, a4, a5);

@@ -174,6 +174,18 @@ struct ulx_compat {
 
 int ulx_compat_register(const struct ulx_compat *mode);
 
+/* A bolt may add to a mode another bolt declared, without changing its
+ * syscall handler.  The handler is called instead of the mode's handler for
+ * system call nr, from any process in the mode; it returns the result.  The
+ * mode must already be registered, so the bolt that extends it loads after
+ * the bolt that declares it.  Returns 0, or -1 if the mode is unknown, nr
+ * already has an extension, or the table is full.  An extension lasts as long
+ * as the bolt that made it, and blocks that bolt's unload while any process
+ * is in the mode. */
+typedef long (*ulx_compat_ext_fn)(long a0, long a1, long a2,
+				  long a3, long a4, long a5);
+int ulx_compat_extend(const char *mode, long nr, ulx_compat_ext_fn fn);
+
 /* Helpers for modes.  They act on the calling process (cur_proc). */
 int  ulx_user_copy_in(void *dst, uint64_t uaddr, size_t len);
 int  ulx_user_copy_out(uint64_t uaddr, const void *src, size_t len);
